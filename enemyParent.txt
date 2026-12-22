@@ -1,0 +1,543 @@
+using System;
+using System.Collections;
+using System.Collections.Generic;
+using Photon.Pun;
+using UnityEngine;
+
+// Token: 0x020001A4 RID: 420
+[RequireComponent(typeof(PhotonView))]
+public class EnemyParent : MonoBehaviourPunCallbacks, IPunObservable
+{
+	// Token: 0x06001317 RID: 4887 RVA: 0x000D15E4 File Offset: 0x000CF7E4
+	private void Awake()
+	{
+		base.transform.parent = LevelGenerator.Instance.EnemyParent.transform;
+		this.Enemy = base.GetComponentInChildren<Enemy>();
+		if (!this.Enemy)
+		{
+			Debug.LogError(string.Concat(new string[]
+			{
+				"enemy ",
+				base.name,
+				" in module ",
+				SemiFunc.ModuleNameGet(base.transform),
+				" has no Enemy component on a child... fix the prefab... players can't be added to it"
+			}), this);
+		}
+		if (EnemyDirector.instance.debugEnemy != null)
+		{
+			if (EnemyDirector.instance.debugEnemyEnableTime > 0f)
+			{
+				this.SpawnedTimeMax = EnemyDirector.instance.debugEnemyEnableTime;
+				this.SpawnedTimeMin = this.SpawnedTimeMax;
+			}
+			if (EnemyDirector.instance.debugEnemyDisableTime > 0f)
+			{
+				this.DespawnedTimeMax = EnemyDirector.instance.debugEnemyDisableTime;
+				this.DespawnedTimeMin = this.DespawnedTimeMax;
+			}
+		}
+		base.StartCoroutine(this.Setup());
+	}
+
+	// Token: 0x06001318 RID: 4888 RVA: 0x000D16D7 File Offset: 0x000CF8D7
+	private void Update()
+	{
+		if (SemiFunc.PerSecond(1f, this))
+		{
+			this.GetRoomVolume();
+		}
+		this.TickTimers();
+	}
+
+	// Token: 0x06001319 RID: 4889 RVA: 0x000D16F2 File Offset: 0x000CF8F2
+	private IEnumerator Setup()
+	{
+		while (!this.SetupDone)
+		{
+			yield return new WaitForSeconds(0.1f);
+		}
+		if (!LevelGenerator.Instance.Generated)
+		{
+			LevelGenerator.Instance.EnemiesSpawned++;
+		}
+		EnemyDirector.instance.enemiesSpawned.Add(this);
+		if (LevelGenerator.Instance.EnemiesSpawned >= LevelGenerator.Instance.EnemiesSpawnTarget)
+		{
+			foreach (PlayerAvatar player in GameDirector.instance.PlayerList)
+			{
+				foreach (EnemyParent enemy in EnemyDirector.instance.enemiesSpawned)
+				{
+					if (enemy && enemy.Enemy)
+					{
+						try
+						{
+							enemy.Enemy.PlayerAdded(player.photonView.ViewID);
+						}
+						catch (Exception _exception)
+						{
+							Debug.LogError(string.Concat(new string[]
+							{
+								"couldn't add a player to enemy ",
+								enemy.name,
+								" in module ",
+								SemiFunc.ModuleNameGet(enemy.transform),
+								"... the exception below shows where... loading continues without it"
+							}), enemy);
+							Debug.LogException(_exception, enemy);
+						}
+					}
+				}
+			}
+		}
+		LevelGenerator.Instance.EnemySpawnReady();
+		if (GameManager.Multiplayer() && !PhotonNetwork.IsMasterClient)
+		{
+			yield break;
+		}
+		if (this.Enemy.HasRigidbody)
+		{
+			float rigidBodyYOffset = this.Enemy.Rigidbody.transform.localPosition.y - this.Enemy.transform.localPosition.y;
+			Vector3 offset = new Vector3(0f, rigidBodyYOffset, 0f);
+			Vector3 teleportPos = this.Enemy.transform.position + offset;
+			this.Enemy.Rigidbody.rb.position = teleportPos;
+			this.Enemy.Rigidbody.rb.rotation = this.Enemy.Rigidbody.followTarget.rotation;
+			this.Enemy.Rigidbody.physGrabObject.Teleport(teleportPos, this.Enemy.Rigidbody.followTarget.rotation);
+			this.Enemy.Rigidbody.physGrabObject.spawned = true;
+			this.Enemy.Rigidbody.rb.isKinematic = false;
+		}
+		base.StartCoroutine(this.Logic());
+		base.StartCoroutine(this.PlayerCloseLogic());
+		yield break;
+	}
+
+	// Token: 0x0600131A RID: 4890 RVA: 0x000D1701 File Offset: 0x000CF901
+	private IEnumerator Logic()
+	{
+		this.Despawn();
+		this.DespawnedTimer = Random.Range(2f, 5f);
+		for (;;)
+		{
+			if (this.Spawned)
+			{
+				if (this.SpawnedTimer <= 0f)
+				{
+					if (!this.playerClose || EnemyDirector.instance.debugDespawnClose)
+					{
+						this.Enemy.CurrentState = EnemyState.Despawn;
+					}
+				}
+				else if (this.spawnedTimerPauseTimer > 0f)
+				{
+					this.spawnedTimerPauseTimer -= Time.deltaTime;
+				}
+				else if (!this.playerClose || EnemyDirector.instance.debugDespawnClose)
+				{
+					this.SpawnedTimer -= Time.deltaTime;
+				}
+			}
+			else if (this.DespawnedTimer <= 0f)
+			{
+				this.Spawn();
+			}
+			else
+			{
+				this.DespawnedTimer -= Time.deltaTime;
+			}
+			yield return null;
+		}
+		yield break;
+	}
+
+	// Token: 0x0600131B RID: 4891 RVA: 0x000D1710 File Offset: 0x000CF910
+	private IEnumerator PlayerCloseLogic()
+	{
+		for (;;)
+		{
+			this.PlayerCloseCheck();
+			if (!this.playerClose && this.valuableSpawnTimer > 0f)
+			{
+				this.valuableSpawnTimer -= 1f;
+			}
+			yield return new WaitForSeconds(1f);
+		}
+		yield break;
+	}
+
+	// Token: 0x0600131C RID: 4892 RVA: 0x000D1720 File Offset: 0x000CF920
+	private void PlayerCloseCheck()
+	{
+		bool _playerClose = false;
+		float _closeDistance = 20f;
+		bool _playerVeryClose = false;
+		float _veryCloseDistance = 6f;
+		if (this.Spawned)
+		{
+			foreach (PlayerAvatar _player in SemiFunc.PlayerGetList())
+			{
+				if (!_player.isDisabled)
+				{
+					Vector3 a = new Vector3(_player.transform.position.x, 0f, _player.transform.position.z);
+					Vector3 _enemyPosition = new Vector3(this.Enemy.transform.position.x, 0f, this.Enemy.transform.position.z);
+					float _distance = Vector3.Distance(a, _enemyPosition);
+					if (_distance <= _veryCloseDistance)
+					{
+						_playerVeryClose = true;
+						_playerClose = true;
+						break;
+					}
+					if (_distance <= _closeDistance)
+					{
+						_playerClose = true;
+					}
+				}
+			}
+			if (_playerClose)
+			{
+				EnemyDirector.instance.spawnIdlePauseTimer = 0f;
+			}
+			foreach (PlayerDeathSpot _deathSpot in GameDirector.instance.PlayerDeathSpots)
+			{
+				Vector3 a2 = new Vector3(_deathSpot.transform.position.x, 0f, _deathSpot.transform.position.z);
+				Vector3 _enemyPosition2 = new Vector3(this.Enemy.transform.position.x, 0f, this.Enemy.transform.position.z);
+				float _distance2 = Vector3.Distance(a2, _enemyPosition2);
+				if (_distance2 <= _veryCloseDistance)
+				{
+					_playerVeryClose = true;
+					_playerClose = true;
+					break;
+				}
+				if (_distance2 <= _closeDistance)
+				{
+					_playerClose = true;
+				}
+			}
+		}
+		this.playerClose = _playerClose;
+		this.playerVeryClose = _playerVeryClose;
+		if (this.playerClose)
+		{
+			this.valuableSpawnTimer = 10f;
+		}
+	}
+
+	// Token: 0x0600131D RID: 4893 RVA: 0x000D190C File Offset: 0x000CFB0C
+	public void DisableDecrease(float _time)
+	{
+		this.DespawnedTimer -= _time;
+	}
+
+	// Token: 0x0600131E RID: 4894 RVA: 0x000D191C File Offset: 0x000CFB1C
+	public void SpawnedTimerSet(float _time)
+	{
+		if (this.Spawned)
+		{
+			this.SpawnedTimer = _time;
+			if (_time == 0f && SemiFunc.IsMasterClientOrSingleplayer())
+			{
+				this.Enemy.CurrentState = EnemyState.Despawn;
+			}
+		}
+	}
+
+	// Token: 0x0600131F RID: 4895 RVA: 0x000D1949 File Offset: 0x000CFB49
+	public void DespawnedTimerSet(float _time, bool _min = false)
+	{
+		if (!this.Spawned)
+		{
+			if (!_min)
+			{
+				this.DespawnedTimer = _time;
+				return;
+			}
+			this.DespawnedTimer = Mathf.Min(this.DespawnedTimer, _time);
+		}
+	}
+
+	// Token: 0x06001320 RID: 4896 RVA: 0x000D1970 File Offset: 0x000CFB70
+	public void SpawnedTimerReset()
+	{
+		if (this.Spawned)
+		{
+			this.SpawnedTimer = Random.Range(this.SpawnedTimeMin, this.SpawnedTimeMax);
+			if (this.Enemy.CurrentState == EnemyState.Despawn)
+			{
+				this.Enemy.CurrentState = EnemyState.Roaming;
+			}
+		}
+	}
+
+	// Token: 0x06001321 RID: 4897 RVA: 0x000D19AC File Offset: 0x000CFBAC
+	public void SpawnedTimerPause(float _time)
+	{
+		if (_time == 0f)
+		{
+			this.spawnedTimerPauseTimer = 0f;
+			return;
+		}
+		this.spawnedTimerPauseTimer = Mathf.Max(this.spawnedTimerPauseTimer, _time);
+	}
+
+	// Token: 0x06001322 RID: 4898 RVA: 0x000D19D4 File Offset: 0x000CFBD4
+	public void GetRoomVolume()
+	{
+		this.currentRooms.Clear();
+		foreach (Collider col in Physics.OverlapBox(this.Enemy.CenterTransform.position, Vector3.one / 2f, base.transform.rotation, LayerMask.GetMask(new string[]
+		{
+			"RoomVolume"
+		})))
+		{
+			RoomVolume roomVolume = col.transform.GetComponent<RoomVolume>();
+			if (!roomVolume)
+			{
+				roomVolume = col.transform.GetComponentInParent<RoomVolume>();
+			}
+			if (!this.currentRooms.Contains(roomVolume))
+			{
+				this.currentRooms.Add(roomVolume);
+			}
+		}
+	}
+
+	// Token: 0x06001323 RID: 4899 RVA: 0x000D1A7B File Offset: 0x000CFC7B
+	private void TickTimers()
+	{
+		if (this.overrideOverchargeMultiplierTimer > 0f)
+		{
+			this.overrideOverchargeMultiplierTimer -= Time.deltaTime;
+			return;
+		}
+		this.overrideOverchargeMultiplier = 1f;
+	}
+
+	// Token: 0x06001324 RID: 4900 RVA: 0x000D1AA8 File Offset: 0x000CFCA8
+	private void Spawn()
+	{
+		this.SpawnedTimer = Random.Range(this.SpawnedTimeMin, this.SpawnedTimeMax);
+		this.Enemy.CurrentState = EnemyState.Spawn;
+		if (GameManager.Multiplayer())
+		{
+			base.photonView.RPC("SpawnRPC", RpcTarget.All, Array.Empty<object>());
+			return;
+		}
+		this.SpawnRPC(default(PhotonMessageInfo));
+	}
+
+	// Token: 0x06001325 RID: 4901 RVA: 0x000D1B08 File Offset: 0x000CFD08
+	[PunRPC]
+	private void SpawnRPC(PhotonMessageInfo _info = default(PhotonMessageInfo))
+	{
+		if (!SemiFunc.MasterOnlyRPC(_info))
+		{
+			return;
+		}
+		if (this.Enemy.HasHealth)
+		{
+			this.Enemy.Health.OnSpawn();
+		}
+		if (this.Enemy.HasStateStunned)
+		{
+			this.Enemy.StateStunned.Spawn();
+		}
+		if (this.Enemy.HasJump)
+		{
+			this.Enemy.Jump.StuckReset();
+		}
+		this.Enemy.StuckCount = 0;
+		this.Spawned = true;
+		this.EnableObject.SetActive(true);
+		this.Enemy.StateSpawn.OnSpawn.Invoke();
+		this.Enemy.Spawn();
+		if (!EnemyDirector.instance.debugNoSpawnedPause)
+		{
+			this.SpawnedTimerPause(Random.Range(3f, 4f) * 60f);
+		}
+		this.forceLeave = false;
+	}
+
+	// Token: 0x06001326 RID: 4902 RVA: 0x000D1BE4 File Offset: 0x000CFDE4
+	public void Despawn()
+	{
+		if (GameManager.Multiplayer() && !PhotonNetwork.IsMasterClient)
+		{
+			return;
+		}
+		this.Enemy.CurrentState = EnemyState.Despawn;
+		this.DespawnedTimer = Random.Range(this.DespawnedTimeMin, this.DespawnedTimeMax) * EnemyDirector.instance.despawnedDecreaseMultiplier * EnemyDirector.instance.despawnedTimeMultiplier;
+		this.DespawnedTimer = Mathf.Max(this.DespawnedTimer, 1f);
+		if (this.Enemy.HasRigidbody)
+		{
+			this.Enemy.Rigidbody.grabbed = false;
+			this.Enemy.Rigidbody.grabStrengthTimer = 0f;
+			this.Enemy.Rigidbody.GrabRelease(true, 0.1f);
+		}
+		if (this.Enemy.HasHealth && this.Enemy.Health.healthCurrent <= 0 && this.valuableSpawnTimer <= 0f)
+		{
+			this.PlayerCloseCheck();
+		}
+		if (GameManager.Multiplayer())
+		{
+			base.photonView.RPC("DespawnRPC", RpcTarget.All, Array.Empty<object>());
+		}
+		else
+		{
+			this.DespawnRPC(default(PhotonMessageInfo));
+		}
+		if (this.Enemy.HasHealth && this.Enemy.Health.healthCurrent <= 0)
+		{
+			if (this.Enemy.Health.spawnValuable && this.valuableSpawnTimer > 0f && this.Enemy.Health.spawnValuableCurrent < this.Enemy.Health.spawnValuableMax)
+			{
+				GameObject _object = AssetManager.instance.enemyValuableSmall;
+				if (this.difficulty == EnemyParent.Difficulty.Difficulty2)
+				{
+					_object = AssetManager.instance.enemyValuableMedium;
+				}
+				else if (this.difficulty == EnemyParent.Difficulty.Difficulty3)
+				{
+					_object = AssetManager.instance.enemyValuableBig;
+				}
+				Transform _spawnTransform = this.Enemy.CustomValuableSpawnTransform;
+				if (!_spawnTransform)
+				{
+					_spawnTransform = this.Enemy.CenterTransform;
+				}
+				if (!SemiFunc.IsMultiplayer())
+				{
+					Object.Instantiate<GameObject>(_object, _spawnTransform.position, Quaternion.identity);
+				}
+				else
+				{
+					PhotonNetwork.InstantiateRoomObject("Valuables/" + _object.name, _spawnTransform.position, Quaternion.identity, 0, null);
+				}
+				this.Enemy.Health.spawnValuableCurrent++;
+			}
+			this.DespawnedTimer *= 3f;
+		}
+	}
+
+	// Token: 0x06001327 RID: 4903 RVA: 0x000D1E27 File Offset: 0x000D0027
+	[PunRPC]
+	private void DespawnRPC(PhotonMessageInfo _info = default(PhotonMessageInfo))
+	{
+		if (!SemiFunc.MasterOnlyRPC(_info))
+		{
+			return;
+		}
+		this.Spawned = false;
+		this.EnableObject.SetActive(false);
+	}
+
+	// Token: 0x06001328 RID: 4904 RVA: 0x000D1E45 File Offset: 0x000D0045
+	public void OverrideOverchargeMultiplier(float _multiplier, float _time = 0.1f)
+	{
+		this.overrideOverchargeMultiplier = _multiplier;
+		this.overrideOverchargeMultiplierTimer = _time;
+	}
+
+	// Token: 0x06001329 RID: 4905 RVA: 0x000D1E55 File Offset: 0x000D0055
+	public void OnPhotonSerializeView(PhotonStream stream, PhotonMessageInfo info)
+	{
+		if (!SemiFunc.MasterOnlyRPC(info))
+		{
+			return;
+		}
+		if (stream.IsWriting)
+		{
+			stream.SendNext(this.SetupDone);
+			return;
+		}
+		this.SetupDone = (bool)stream.ReceiveNext();
+	}
+
+	// Token: 0x04001E58 RID: 7768
+	public string enemyName = "Dinosaur";
+
+	// Token: 0x04001E59 RID: 7769
+	public LocalizedAsset enemyNameLocalized;
+
+	// Token: 0x04001E5A RID: 7770
+	internal bool SetupDone;
+
+	// Token: 0x04001E5B RID: 7771
+	internal bool Spawned = true;
+
+	// Token: 0x04001E5C RID: 7772
+	internal Enemy Enemy;
+
+	// Token: 0x04001E5D RID: 7773
+	[Space]
+	public EnemyParent.Difficulty difficulty;
+
+	// Token: 0x04001E5E RID: 7774
+	[Space]
+	public float actionMultiplier = 1f;
+
+	// Token: 0x04001E5F RID: 7775
+	public float overchargeMultiplier = 1f;
+
+	// Token: 0x04001E60 RID: 7776
+	[Space]
+	public GameObject EnableObject;
+
+	// Token: 0x04001E61 RID: 7777
+	[Space]
+	public float SpawnedTimeMin;
+
+	// Token: 0x04001E62 RID: 7778
+	public float SpawnedTimeMax;
+
+	// Token: 0x04001E63 RID: 7779
+	[Space]
+	public float DespawnedTimeMin;
+
+	// Token: 0x04001E64 RID: 7780
+	public float DespawnedTimeMax;
+
+	// Token: 0x04001E65 RID: 7781
+	[Space]
+	public float SpawnedTimer;
+
+	// Token: 0x04001E66 RID: 7782
+	public float DespawnedTimer;
+
+	// Token: 0x04001E67 RID: 7783
+	private float spawnedTimerPauseTimer;
+
+	// Token: 0x04001E68 RID: 7784
+	private float valuableSpawnTimer;
+
+	// Token: 0x04001E69 RID: 7785
+	internal bool playerClose;
+
+	// Token: 0x04001E6A RID: 7786
+	internal bool playerVeryClose;
+
+	// Token: 0x04001E6B RID: 7787
+	internal bool forceLeave;
+
+	// Token: 0x04001E6C RID: 7788
+	internal List<RoomVolume> currentRooms = new List<RoomVolume>();
+
+	// Token: 0x04001E6D RID: 7789
+	internal LevelPoint firstSpawnPoint;
+
+	// Token: 0x04001E6E RID: 7790
+	internal bool firstSpawnPointUsed;
+
+	// Token: 0x04001E6F RID: 7791
+	internal float overrideOverchargeMultiplier = 1f;
+
+	// Token: 0x04001E70 RID: 7792
+	private float overrideOverchargeMultiplierTimer;
+
+	// Token: 0x020001A5 RID: 421
+	public enum Difficulty
+	{
+		// Token: 0x04001E72 RID: 7794
+		Difficulty1,
+		// Token: 0x04001E73 RID: 7795
+		Difficulty2,
+		// Token: 0x04001E74 RID: 7796
+		Difficulty3
+	}
+}

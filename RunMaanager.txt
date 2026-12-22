@@ -1,0 +1,1270 @@
+using System;
+using System.Collections;
+using System.Collections.Generic;
+using Photon.Pun;
+using Photon.Realtime;
+using Steamworks;
+using UnityEngine;
+using UnityEngine.SceneManagement;
+
+// Token: 0x02000391 RID: 913
+public class RunManager : MonoBehaviour
+{
+	// Token: 0x17000127 RID: 295
+	// (get) Token: 0x0600226B RID: 8811 RVA: 0x0018058A File Offset: 0x0017E78A
+	public bool SceneHandoffCancelling
+	{
+		get
+		{
+			return this.sceneHandoffState == RunManager.SceneHandoffState.Cancelling;
+		}
+	}
+
+	// Token: 0x17000128 RID: 296
+	// (get) Token: 0x0600226C RID: 8812 RVA: 0x00180595 File Offset: 0x0017E795
+	internal bool SceneHandoffActive
+	{
+		get
+		{
+			return this.sceneHandoffState > RunManager.SceneHandoffState.Idle;
+		}
+	}
+
+	// Token: 0x17000129 RID: 297
+	// (get) Token: 0x0600226D RID: 8813 RVA: 0x001805A0 File Offset: 0x0017E7A0
+	public bool SceneHandoffFirstLegPending
+	{
+		get
+		{
+			return this.sceneHandoffState == RunManager.SceneHandoffState.FirstLeg;
+		}
+	}
+
+	// Token: 0x1700012A RID: 298
+	// (get) Token: 0x0600226E RID: 8814 RVA: 0x001805AC File Offset: 0x0017E7AC
+	public bool SceneHandoffFirstLegAvailable
+	{
+		get
+		{
+			return !this.SceneHandoffActive && this.sessionLeaveState == RunManager.SessionLeaveState.Idle && this.sceneSwitchCompleted && LevelGenerator.Instance && LevelGenerator.Instance.Generated && this.levelCurrent && this.levelCurrent != this.levelMainMenu && this.levelCurrent != this.levelSplashScreen && this.levelCurrent != this.levelTutorial && this.levelCurrent != this.levelRecording && (LevelGenerator.Instance.Level != this.levelMainMenu || this.levelCurrent != this.levelLobbyMenu) && LevelGenerator.Instance.Level != this.levelSplashScreen && LevelGenerator.Instance.Level != this.levelTutorial && LevelGenerator.Instance.Level != this.levelRecording && SceneManager.GetActiveScene().name == "Main";
+		}
+	}
+
+	// Token: 0x0600226F RID: 8815 RVA: 0x001806E8 File Offset: 0x0017E8E8
+	[RuntimeInitializeOnLoadMethod(RuntimeInitializeLoadType.SubsystemRegistration)]
+	private static void RuntimeInitializeOnLoad()
+	{
+		RunManager.instance = null;
+	}
+
+	// Token: 0x06002270 RID: 8816 RVA: 0x001806F0 File Offset: 0x0017E8F0
+	private void Awake()
+	{
+		if (!RunManager.instance)
+		{
+			RunManager.instance = this;
+			Object.DontDestroyOnLoad(base.gameObject);
+		}
+		else
+		{
+			Object.Destroy(base.gameObject);
+		}
+		this.levelPrevious = this.levelCurrent;
+	}
+
+	// Token: 0x06002271 RID: 8817 RVA: 0x00180728 File Offset: 0x0017E928
+	private void Update()
+	{
+		this.SceneHandoffTick();
+		this.SceneHandoffNativeStuckTick();
+		if (this.SceneHandoffActive || this.sessionLeaveState != RunManager.SessionLeaveState.Idle)
+		{
+			return;
+		}
+		if (LevelGenerator.Instance.Generated && (!SteamClient.IsValid || !SteamLobbyManager.instance || !SteamLobbyManager.instance.enabled))
+		{
+			Debug.LogError("Steam not initialized. Quitting game.");
+			Application.Quit();
+		}
+		if (SemiFunc.IsMasterClientOrSingleplayer())
+		{
+			if (Application.isEditor)
+			{
+				if (Input.GetKeyDown(KeyCode.F3))
+				{
+					if (SemiFunc.RunIsArena())
+					{
+						this.ChangeLevel(true, true, RunManager.ChangeLevelType.Normal);
+					}
+					else
+					{
+						this.ChangeLevel(true, false, RunManager.ChangeLevelType.Normal);
+					}
+				}
+				if (!this.restarting && SemiFunc.NoTextInputsActive() && Input.GetKeyDown(KeyCode.Backspace))
+				{
+					this.ResetProgress();
+					this.RestartScene();
+					if (this.levelCurrent != this.levelTutorial)
+					{
+						SemiFunc.OnSceneSwitch(this.gameOver, false);
+					}
+				}
+			}
+			if (this.restarting)
+			{
+				this.RestartScene();
+			}
+			if (!this.restarting && !this.allPlayersDeadCheckDisabled && this.runStarted && GameDirector.instance.PlayerList.Count > 0 && !SemiFunc.RunIsArena() && GameDirector.instance.currentState == GameDirector.gameState.Main)
+			{
+				bool _allDead = true;
+				using (List<PlayerAvatar>.Enumerator enumerator = GameDirector.instance.PlayerList.GetEnumerator())
+				{
+					while (enumerator.MoveNext())
+					{
+						if (!enumerator.Current.isDisabled)
+						{
+							_allDead = false;
+							break;
+						}
+					}
+				}
+				if (_allDead)
+				{
+					this.AllPlayersDeadSet(true);
+					ExtractionPoint _extractionPoint = RoundDirector.instance ? RoundDirector.instance.extractionPointCurrent : null;
+					if (SpectateCamera.instance && !SpectateCamera.instance.CheckState(SpectateCamera.State.Death) && (!_extractionPoint || !_extractionPoint.ShopExtractionInProgress()) && (!DebugComputerCheck.instance || DebugComputerCheck.instance.DebugDisable || !DebugComputerCheck.instance.LevelDebug || DebugComputerCheck.instance.DeathLevelChange))
+					{
+						this.ChangeLevel(false, true, RunManager.ChangeLevelType.Normal);
+					}
+				}
+				else
+				{
+					this.AllPlayersDeadSet(false);
+				}
+			}
+		}
+		if (this.cosmeticWorldObjectCooldown > 0f)
+		{
+			this.cosmeticWorldObjectCooldown -= Time.deltaTime;
+		}
+	}
+
+	// Token: 0x06002272 RID: 8818 RVA: 0x00180964 File Offset: 0x0017EB64
+	private void OnApplicationQuit()
+	{
+		DataDirector.instance.SaveDeleteCheck(true);
+	}
+
+	// Token: 0x06002273 RID: 8819 RVA: 0x00180974 File Offset: 0x0017EB74
+	public void ChangeLevel(bool _completedLevel, bool _levelFailed, RunManager.ChangeLevelType _changeLevelType = RunManager.ChangeLevelType.Normal)
+	{
+		if ((!SemiFunc.MenuLevel() && !SemiFunc.IsMasterClientOrSingleplayer()) || this.restarting)
+		{
+			return;
+		}
+		this.gameOver = false;
+		if (_levelFailed && this.levelCurrent != this.levelLobby && !SemiFunc.IsLevelShop(this.levelCurrent))
+		{
+			if (SemiFunc.IsLevelArena(this.levelCurrent))
+			{
+				this.ResetProgress();
+				if (SemiFunc.IsMultiplayer())
+				{
+					this.levelCurrent = this.levelLobbyMenu;
+				}
+				else
+				{
+					this.SetRunLevel();
+				}
+				this.gameOver = true;
+			}
+			else
+			{
+				this.SetArenaLevel();
+			}
+		}
+		if (!this.gameOver && !SemiFunc.IsLevelArena(this.levelCurrent))
+		{
+			if (_changeLevelType == RunManager.ChangeLevelType.RunLevel)
+			{
+				this.SetRunLevel();
+			}
+			else if (_changeLevelType == RunManager.ChangeLevelType.LobbyMenu)
+			{
+				this.levelCurrent = this.levelLobbyMenu;
+			}
+			else if (_changeLevelType == RunManager.ChangeLevelType.MainMenu)
+			{
+				this.levelCurrent = this.levelMainMenu;
+			}
+			else if (_changeLevelType == RunManager.ChangeLevelType.Tutorial)
+			{
+				this.levelCurrent = this.levelTutorial;
+			}
+			else if (_changeLevelType == RunManager.ChangeLevelType.Recording)
+			{
+				this.levelCurrent = this.levelRecording;
+			}
+			else if (_changeLevelType == RunManager.ChangeLevelType.Shop)
+			{
+				this.SetShopLevel();
+			}
+			else if (this.levelCurrent == this.levelMainMenu || this.levelCurrent == this.levelLobbyMenu)
+			{
+				this.levelCurrent = this.levelLobby;
+			}
+			else if (_completedLevel && this.levelCurrent != this.levelLobby && !SemiFunc.IsLevelShop(this.levelCurrent))
+			{
+				this.previousRunLevel = this.levelCurrent;
+				this.levelsCompleted++;
+				if (SemiFunc.RunIsLevel() && ValuableDirector.instance.cosmeticWorldObjectTargetAmount <= 0)
+				{
+					this.cosmeticWorldObjectBadLuckCount++;
+				}
+				SemiFunc.StatSetRunLevel(this.levelsCompleted);
+				SemiFunc.LevelSuccessful();
+				this.SetShopLevel();
+			}
+			else if (this.levelCurrent == this.levelLobby)
+			{
+				this.SetRunLevel();
+			}
+			else if (SemiFunc.IsLevelShop(this.levelCurrent))
+			{
+				this.levelCurrent = this.levelLobby;
+			}
+		}
+		if (this.levelCurrent != this.levelSplashScreen && this.levelCurrent != this.levelMainMenu && this.levelCurrent != this.levelTutorial && this.levelCurrent != this.levelLobbyMenu)
+		{
+			if (this.debugLevel)
+			{
+				this.levelCurrent = this.debugLevel;
+			}
+			else if (DebugComputerCheck.instance && !DebugComputerCheck.instance.DebugDisable && DebugComputerCheck.instance.LevelDebug)
+			{
+				PrefabRef moduleOverride = DebugComputerCheck.instance.ModuleOverride;
+				Level levelOverride = SemiFunc.GetModuleLevelFromName((moduleOverride != null) ? moduleOverride.PrefabName : null);
+				if (DebugComputerCheck.instance.ModuleOverrideActive && DebugComputerCheck.instance.ModuleOverrideLevel && levelOverride)
+				{
+					this.levelCurrent = levelOverride;
+				}
+				else if (DebugComputerCheck.instance.LevelOverride)
+				{
+					this.levelCurrent = DebugComputerCheck.instance.LevelOverride;
+				}
+			}
+		}
+		this.allPlayersDeadCheckDisabled = true;
+		this.AllPlayersDeadSet(_levelFailed);
+		if (GameManager.Multiplayer())
+		{
+			this.runManagerPUN.photonView.RPC("UpdateLevelRPC", RpcTarget.OthersBuffered, new object[]
+			{
+				this.levelCurrent.name,
+				this.levelsCompleted,
+				this.gameOver
+			});
+		}
+		if (SemiFunc.IsLevelShop(this.levelCurrent))
+		{
+			this.saveLevel = 1;
+		}
+		else if (SemiFunc.RunIsLobby())
+		{
+			this.saveLevel = 2;
+		}
+		else
+		{
+			this.saveLevel = 0;
+		}
+		SemiFunc.StatSetSaveLevel(this.saveLevel);
+		this.RestartScene();
+		if (_changeLevelType != RunManager.ChangeLevelType.Tutorial)
+		{
+			SemiFunc.OnSceneSwitch(this.gameOver, false);
+		}
+	}
+
+	// Token: 0x06002274 RID: 8820 RVA: 0x00180D1C File Offset: 0x0017EF1C
+	public void RestartScene()
+	{
+		if (!this.restarting)
+		{
+			this.restarting = true;
+			if (!GameDirector.instance)
+			{
+				return;
+			}
+			using (List<PlayerAvatar>.Enumerator enumerator = GameDirector.instance.PlayerList.GetEnumerator())
+			{
+				while (enumerator.MoveNext())
+				{
+					PlayerAvatar playerAvatar = enumerator.Current;
+					playerAvatar.OutroStart();
+				}
+				return;
+			}
+		}
+		if (!this.restartingDone)
+		{
+			bool _allOutroDone = true;
+			if (!GameDirector.instance)
+			{
+				_allOutroDone = false;
+			}
+			else
+			{
+				using (List<PlayerAvatar>.Enumerator enumerator = GameDirector.instance.PlayerList.GetEnumerator())
+				{
+					while (enumerator.MoveNext())
+					{
+						if (!enumerator.Current.outroDone)
+						{
+							_allOutroDone = false;
+							break;
+						}
+					}
+				}
+			}
+			if (_allOutroDone)
+			{
+				bool _destroyedObjects = false;
+				if (this.gameOver)
+				{
+					NetworkManager.instance.DestroyRunObjects();
+					this.gameOver = false;
+					_destroyedObjects = true;
+				}
+				if (this.lobbyJoin)
+				{
+					this.lobbyJoin = false;
+					this.restartingDone = true;
+					PhotonNetwork.SceneLoadScopeCancelPending();
+					SceneManager.LoadSceneAsync("LobbyJoin");
+					return;
+				}
+				if (!this.waitToChangeScene)
+				{
+					this.restartingDone = true;
+					if (!_destroyedObjects && SemiFunc.RunIsLobbyMenu())
+					{
+						NetworkManager.instance.DestroyRunObjects();
+					}
+					if (!GameManager.Multiplayer())
+					{
+						if (!this.SceneHandoffFirstLegAvailable || !PhotonNetwork.LoadLevelScopedLocal("Reload"))
+						{
+							SceneManager.LoadSceneAsync("Main");
+							return;
+						}
+					}
+					else if (PhotonNetwork.IsMasterClient)
+					{
+						PhotonNetwork.AutomaticallySyncScene = true;
+						PhotonNetwork.LoadLevel("Reload");
+					}
+				}
+			}
+		}
+	}
+
+	// Token: 0x06002275 RID: 8821 RVA: 0x00180EA4 File Offset: 0x0017F0A4
+	public void UpdateLevel(string _levelName, int _levelsCompleted, bool _gameOver)
+	{
+		if (LobbyMenuOpen.instance)
+		{
+			DataDirector.instance.RunsPlayedAdd();
+		}
+		this.levelsCompleted = _levelsCompleted;
+		SemiFunc.StatSetRunLevel(this.levelsCompleted);
+		bool _isShop = false;
+		foreach (Level _shop in this.levelShop)
+		{
+			if (_levelName == _shop.name)
+			{
+				_isShop = true;
+				this.levelCurrent = _shop;
+				break;
+			}
+		}
+		if (!_isShop)
+		{
+			bool _isArena = false;
+			foreach (Level _arena in this.levelArena)
+			{
+				if (_levelName == _arena.name)
+				{
+					_isArena = true;
+					this.levelCurrent = _arena;
+					break;
+				}
+			}
+			if (!_isArena)
+			{
+				if (_levelName == this.levelLobbyMenu.name)
+				{
+					this.levelCurrent = this.levelLobbyMenu;
+				}
+				else if (_levelName == this.levelLobby.name)
+				{
+					this.levelCurrent = this.levelLobby;
+				}
+				else if (_levelName == this.levelRecording.name)
+				{
+					this.levelCurrent = this.levelRecording;
+				}
+				else
+				{
+					foreach (Level level in this.levels)
+					{
+						if (level.name == _levelName)
+						{
+							this.levelCurrent = level;
+							break;
+						}
+					}
+				}
+			}
+		}
+		SemiFunc.OnSceneSwitch(_gameOver, false);
+	}
+
+	// Token: 0x06002276 RID: 8822 RVA: 0x0018105C File Offset: 0x0017F25C
+	public void ResetProgress()
+	{
+		if (StatsManager.instance)
+		{
+			StatsManager.instance.ResetAllStats();
+		}
+		this.levelsCompleted = 0;
+		this.loadLevel = 0;
+		this.UpdateMoonLevel();
+	}
+
+	// Token: 0x06002277 RID: 8823 RVA: 0x00181088 File Offset: 0x0017F288
+	public void EnemiesSpawnedRemoveStart()
+	{
+		this.enemiesSpawnedToDelete.Clear();
+		foreach (EnemySetup _enemy in this.enemiesSpawned)
+		{
+			bool _inList = false;
+			foreach (EnemySetup _enemyToDelete in this.enemiesSpawnedToDelete)
+			{
+				if (_enemy == _enemyToDelete)
+				{
+					_inList = true;
+					break;
+				}
+			}
+			if (!_inList)
+			{
+				this.enemiesSpawnedToDelete.Add(_enemy);
+			}
+		}
+	}
+
+	// Token: 0x06002278 RID: 8824 RVA: 0x0018113C File Offset: 0x0017F33C
+	public void EnemiesSpawnedRemoveEnd()
+	{
+		foreach (EnemySetup _enemy in this.enemiesSpawnedToDelete)
+		{
+			this.enemiesSpawned.Remove(_enemy);
+		}
+	}
+
+	// Token: 0x06002279 RID: 8825 RVA: 0x00181198 File Offset: 0x0017F398
+	public void SetArenaLevel()
+	{
+		if (this.levelArena == null || this.levelArena.Count == 0)
+		{
+			return;
+		}
+		if (SemiFunc.PlayerGetAll().Count <= 1)
+		{
+			if (this.levelArena[0])
+			{
+				this.levelCurrent = this.levelArena[0];
+			}
+			return;
+		}
+		List<Level> _levels = this.levelArena.FindAll((Level _level) => _level);
+		if (GameManager.instance && GameManager.instance.IsWIPActive(DebugCommandHandler.WIPTypes.Level))
+		{
+			List<Level> _wipLevels = _levels.FindAll((Level _level) => _level.status != Level.Status.Finalized);
+			if (_wipLevels.Count > 0)
+			{
+				_levels = _wipLevels;
+			}
+		}
+		if (_levels.Count > 0)
+		{
+			this.levelCurrent = _levels[Random.Range(0, _levels.Count)];
+		}
+	}
+
+	// Token: 0x0600227A RID: 8826 RVA: 0x00181284 File Offset: 0x0017F484
+	public void SetRunLevel()
+	{
+		if (this.levels == null || this.levels.Count == 0)
+		{
+			this.levelCurrent = this.previousRunLevel;
+			return;
+		}
+		List<Level> _levels = this.levels.FindAll((Level _level) => _level);
+		if (GameManager.instance && GameManager.instance.IsWIPActive(DebugCommandHandler.WIPTypes.Level))
+		{
+			List<Level> _wipLevels = _levels.FindAll((Level _level) => _level.status != Level.Status.Finalized);
+			if (_wipLevels.Count > 0)
+			{
+				_levels = _wipLevels;
+			}
+		}
+		List<Level> _availableLevels = _levels.FindAll((Level _level) => _level != this.previousRunLevel);
+		this.levelCurrent = ((_availableLevels.Count > 0) ? _availableLevels[Random.Range(0, _availableLevels.Count)] : this.previousRunLevel);
+	}
+
+	// Token: 0x0600227B RID: 8827 RVA: 0x00181364 File Offset: 0x0017F564
+	public void SetShopLevel()
+	{
+		if (this.levelShop == null || this.levelShop.Count == 0)
+		{
+			this.levelCurrent = this.previousShopLevel;
+			return;
+		}
+		List<Level> _levels = this.levelShop.FindAll((Level _level) => _level);
+		if (GameManager.instance && GameManager.instance.IsWIPActive(DebugCommandHandler.WIPTypes.Level))
+		{
+			List<Level> _wipLevels = _levels.FindAll((Level _level) => _level.status != Level.Status.Finalized);
+			if (_wipLevels.Count > 0)
+			{
+				_levels = _wipLevels;
+			}
+		}
+		List<Level> _availableLevels = _levels.FindAll((Level _level) => _level != this.previousShopLevel);
+		this.levelCurrent = ((_availableLevels.Count > 0) ? _availableLevels[Random.Range(0, _availableLevels.Count)] : this.previousShopLevel);
+		this.previousShopLevel = this.levelCurrent;
+	}
+
+	// Token: 0x0600227C RID: 8828 RVA: 0x00181450 File Offset: 0x0017F650
+	internal void SceneSwitchCompleted()
+	{
+		this.sceneSwitchCompleted = true;
+		this.sceneSwitchTutorial = SemiFunc.RunIsTutorial();
+		if (this.SceneHandoffFirstLegAvailable)
+		{
+			ReloadScene.FirstLegConfigure(SceneManager.GetActiveScene());
+		}
+	}
+
+	// Token: 0x0600227D RID: 8829 RVA: 0x00181476 File Offset: 0x0017F676
+	internal void SceneHandoffMessagesSet(NetworkManager _network)
+	{
+		this.sceneHandoffHeader = _network.disconnectedHeaderLocalized;
+		this.sceneHandoffCause = _network.disconnectedCausePrefixLocalized;
+		this.sceneHandoffStuck = _network.reasonStuckInLoadingLocalized;
+		this.sceneHandoffHost = _network.reasonHostDisconnectedLocalized;
+		this.sceneHandoffButton = _network.disconnectedButtonLocalized;
+	}
+
+	// Token: 0x0600227E RID: 8830 RVA: 0x001814B4 File Offset: 0x0017F6B4
+	public int SceneHandoffFirstLegBegin(int _mainHandle)
+	{
+		if (!this.SceneHandoffFirstLegAvailable || SceneManager.GetActiveScene().handle != _mainHandle)
+		{
+			return 0;
+		}
+		return this.SceneHandoffStart(_mainHandle, RunManager.SceneHandoffState.FirstLeg);
+	}
+
+	// Token: 0x0600227F RID: 8831 RVA: 0x001814ED File Offset: 0x0017F6ED
+	public void SceneHandoffAdvance(int _token, int _reloadHandle)
+	{
+		if (!this.SceneHandoffValid(_token) || !this.SceneHandoffFirstLegPending || this.sceneHandoffNativePending)
+		{
+			return;
+		}
+		this.sceneHandoffReloadHandle = _reloadHandle;
+		this.sceneHandoffState = RunManager.SceneHandoffState.Waiting;
+	}
+
+	// Token: 0x06002280 RID: 8832 RVA: 0x00181518 File Offset: 0x0017F718
+	public int SceneHandoffBegin(int _reloadHandle)
+	{
+		if (this.SceneHandoffActive)
+		{
+			if (this.sceneHandoffReloadHandle == _reloadHandle && this.SceneHandoffValid(this.sceneHandoffToken))
+			{
+				return this.sceneHandoffToken;
+			}
+			this.SceneHandoffCancel();
+			return 0;
+		}
+		else
+		{
+			if (this.sessionLeaveState != RunManager.SessionLeaveState.Idle || !SemiFunc.IsMultiplayer())
+			{
+				return 0;
+			}
+			return this.SceneHandoffStart(_reloadHandle, RunManager.SceneHandoffState.Waiting);
+		}
+	}
+
+	// Token: 0x06002281 RID: 8833 RVA: 0x0018156C File Offset: 0x0017F76C
+	private int SceneHandoffStart(int _sourceHandle, RunManager.SceneHandoffState _state)
+	{
+		this.sceneHandoffToken++;
+		if (this.sceneHandoffToken == 0)
+		{
+			this.sceneHandoffToken++;
+		}
+		this.sceneHandoffReloadHandle = _sourceHandle;
+		this.sceneHandoffMultiplayer = SemiFunc.IsMultiplayer();
+		this.sceneHandoffRoom = (this.sceneHandoffMultiplayer ? PhotonNetwork.CurrentRoom : null);
+		Room room = this.sceneHandoffRoom;
+		this.sceneHandoffMaster = ((room != null) ? room.MasterClientId : 0);
+		this.sceneHandoffNativePending = false;
+		this.sceneHandoffState = _state;
+		if (this.sceneHandoffMultiplayer && (!PhotonNetwork.InRoom || !PhotonNetwork.IsConnectedAndReady))
+		{
+			this.SceneHandoffCancel(PhotonNetwork.NetworkingClient.DisconnectedCause);
+			return 0;
+		}
+		return this.sceneHandoffToken;
+	}
+
+	// Token: 0x06002282 RID: 8834 RVA: 0x0018161C File Offset: 0x0017F81C
+	public bool SceneHandoffValid(int _token)
+	{
+		return _token != 0 && _token == this.sceneHandoffToken && (this.sceneHandoffState == RunManager.SceneHandoffState.FirstLeg || this.sceneHandoffState == RunManager.SceneHandoffState.Waiting) && this.sceneHandoffMultiplayer == SemiFunc.IsMultiplayer() && (!this.sceneHandoffMultiplayer || (PhotonNetwork.IsConnectedAndReady && PhotonNetwork.InRoom && this.sceneHandoffRoom != null && PhotonNetwork.CurrentRoom == this.sceneHandoffRoom && this.sceneHandoffRoom.MasterClientId == this.sceneHandoffMaster));
+	}
+
+	// Token: 0x06002283 RID: 8835 RVA: 0x00181698 File Offset: 0x0017F898
+	public void SceneHandoffNativePendingSet(int _token, bool _pending)
+	{
+		if (_token != this.sceneHandoffToken || !this.SceneHandoffActive)
+		{
+			return;
+		}
+		if (_pending && this.SceneHandoffCancelling)
+		{
+			return;
+		}
+		if (this.sceneHandoffNativePending != _pending)
+		{
+			this.sceneHandoffNativeTimer = 0f;
+		}
+		this.sceneHandoffNativePending = _pending;
+	}
+
+	// Token: 0x06002284 RID: 8836 RVA: 0x001816D3 File Offset: 0x0017F8D3
+	public void SceneHandoffComplete(int _token)
+	{
+		if (!this.SceneHandoffValid(_token) || this.sceneHandoffState != RunManager.SceneHandoffState.Waiting || this.sceneHandoffNativePending)
+		{
+			return;
+		}
+		this.sceneHandoffState = RunManager.SceneHandoffState.Idle;
+		this.sceneHandoffRoom = null;
+		this.sceneSwitchCompleted = false;
+		this.sceneSwitchTutorial = false;
+	}
+
+	// Token: 0x06002285 RID: 8837 RVA: 0x0018170C File Offset: 0x0017F90C
+	private void SceneHandoffNativeStuckTick()
+	{
+		if (!this.SceneHandoffActive || this.SceneHandoffCancelling || !this.sceneHandoffNativePending)
+		{
+			this.sceneHandoffNativeTimer = 0f;
+			return;
+		}
+		this.sceneHandoffNativeTimer += Time.unscaledDeltaTime;
+		if (this.sceneHandoffNativeTimer < 60f)
+		{
+			return;
+		}
+		Debug.LogError("this machine spent 60 seconds loading or unloading a scene during the level change... something hung on this side... leaving to the menu");
+		this.SceneHandoffCancel();
+	}
+
+	// Token: 0x06002286 RID: 8838 RVA: 0x00181770 File Offset: 0x0017F970
+	private void SceneHandoffTick()
+	{
+		if (!this.SceneHandoffActive || this.SceneHandoffCancelling || this.SceneHandoffValid(this.sceneHandoffToken))
+		{
+			return;
+		}
+		if (this.sceneHandoffMultiplayer && this.sceneHandoffRoom != null && PhotonNetwork.InRoom && PhotonNetwork.CurrentRoom == this.sceneHandoffRoom && this.sceneHandoffRoom.MasterClientId != this.sceneHandoffMaster)
+		{
+			LocalizedAsset localizedAsset = this.sceneHandoffHost;
+			this.SceneHandoffCancel(((localizedAsset != null) ? localizedAsset.GetLocalizedString(null) : null) ?? "Host disconnected");
+			return;
+		}
+		this.SceneHandoffCancel(PhotonNetwork.NetworkingClient.DisconnectedCause);
+	}
+
+	// Token: 0x06002287 RID: 8839 RVA: 0x00181806 File Offset: 0x0017FA06
+	public void SceneHandoffCancel()
+	{
+		LocalizedAsset localizedAsset = this.sceneHandoffStuck;
+		this.SceneHandoffCancel(((localizedAsset != null) ? localizedAsset.GetLocalizedString(null) : null) ?? "Stuck in loading");
+	}
+
+	// Token: 0x06002288 RID: 8840 RVA: 0x0018182C File Offset: 0x0017FA2C
+	internal void SceneHandoffCancel(DisconnectCause _cause)
+	{
+		string _reason = null;
+		if (_cause != DisconnectCause.DisconnectByClientLogic && _cause != DisconnectCause.DisconnectByServerLogic)
+		{
+			_reason = _cause.ToString();
+		}
+		this.SceneHandoffCancel(_reason);
+	}
+
+	// Token: 0x06002289 RID: 8841 RVA: 0x0018185C File Offset: 0x0017FA5C
+	internal void SceneHandoffCancel(string _reason)
+	{
+		if (!this.SceneHandoffActive || this.SceneHandoffCancelling)
+		{
+			return;
+		}
+		this.sceneHandoffState = RunManager.SceneHandoffState.Cancelling;
+		if (this.sceneHandoffMultiplayer)
+		{
+			PhotonNetwork.AutomaticallySyncScene = false;
+		}
+		try
+		{
+			if (LevelGenerator.Instance)
+			{
+				LevelGenerator.Instance.GenerateCancel();
+			}
+			if (!string.IsNullOrEmpty(_reason))
+			{
+				LocalizedAsset localizedAsset = this.sceneHandoffHeader;
+				string _header = ((localizedAsset != null) ? localizedAsset.GetLocalizedString(null) : null) ?? "Disconnected";
+				LocalizedAsset localizedAsset2 = this.sceneHandoffCause;
+				string _cause = ((localizedAsset2 != null) ? localizedAsset2.GetLocalizedString(null) : null) ?? "Cause:";
+				LocalizedAsset localizedAsset3 = this.sceneHandoffButton;
+				string _button = ((localizedAsset3 != null) ? localizedAsset3.GetLocalizedString(null) : null) ?? "Ok Dang";
+				MenuManager.instance.PagePopUpScheduled(_header, Color.red, "<b>" + _cause + "</b>\n" + _reason, _button, true);
+			}
+		}
+		finally
+		{
+			if (this.sceneHandoffMultiplayer)
+			{
+				this.LeavePhotonRoom();
+			}
+			else
+			{
+				GameManager.instance.SetGameMode(0);
+				base.StartCoroutine(this.LeaveToMainMenu());
+			}
+		}
+	}
+
+	// Token: 0x0600228A RID: 8842 RVA: 0x00181964 File Offset: 0x0017FB64
+	public void LeavePhotonRoom()
+	{
+		if (this.sessionLeaveState != RunManager.SessionLeaveState.Idle)
+		{
+			return;
+		}
+		if (this.SceneHandoffActive && !this.SceneHandoffCancelling)
+		{
+			this.SceneHandoffCancel(null);
+			return;
+		}
+		Debug.Log("leaving photon");
+		PhotonNetwork.Disconnect();
+		SteamLobbyManager steamLobbyManager = SteamLobbyManager.instance;
+		if (steamLobbyManager != null)
+		{
+			steamLobbyManager.LeaveLobby();
+		}
+		GameManager.instance.SetGameMode(0);
+		if ((SemiFunc.RunIsTutorial() || (this.SceneHandoffCancelling && this.sceneSwitchTutorial)) && TutorialDirector.instance)
+		{
+			TutorialDirector.instance.EndTutorial();
+		}
+		base.StartCoroutine(this.LeaveToMainMenu());
+	}
+
+	// Token: 0x0600228B RID: 8843 RVA: 0x001819F6 File Offset: 0x0017FBF6
+	public IEnumerator LeaveToMainMenu()
+	{
+		if (this.sessionLeaveState != RunManager.SessionLeaveState.Idle)
+		{
+			yield break;
+		}
+		bool _loadMainDirectly = this.levelCurrent == this.levelSplashScreen && !this.SceneHandoffActive && !SemiFunc.IsMultiplayer();
+		PhotonNetwork.SceneLoadScopeCancelPending();
+		this.sessionLeaveState = RunManager.SessionLeaveState.Waiting;
+		while ((!this.SceneHandoffCancelling || this.sceneHandoffMultiplayer) && PhotonNetwork.NetworkingClient.State != ClientState.Disconnected)
+		{
+			if (PhotonNetwork.NetworkingClient.State == ClientState.PeerCreated)
+			{
+				break;
+			}
+			yield return null;
+		}
+		while (this.sceneHandoffNativePending)
+		{
+			yield return null;
+		}
+		Debug.Log("Leave to Main Menu");
+		if (this.SceneHandoffCancelling)
+		{
+			SemiFunc.OnSessionLeave();
+		}
+		else
+		{
+			SemiFunc.OnSceneSwitch(false, true);
+		}
+		if (this.SceneHandoffCancelling && this.sceneHandoffMultiplayer)
+		{
+			PhotonNetwork.IsMessageQueueRunning = true;
+		}
+		this.sceneHandoffState = RunManager.SceneHandoffState.Idle;
+		this.sceneHandoffRoom = null;
+		this.sessionLeaveState = RunManager.SessionLeaveState.Loading;
+		this.levelCurrent = this.levelMainMenu;
+		SceneManager.LoadSceneAsync(_loadMainDirectly ? "Main" : "Reload");
+		yield return null;
+		yield break;
+	}
+
+	// Token: 0x0600228C RID: 8844 RVA: 0x00181A08 File Offset: 0x0017FC08
+	public string MoonGetName(int _moonIndex)
+	{
+		if (_moonIndex - 1 >= 0 && this.moons.Count > _moonIndex - 1)
+		{
+			Moon moon = this.moons[_moonIndex - 1];
+			LocalizedAsset localizedMoonName = moon.localizedMoonName;
+			return ((localizedMoonName != null) ? localizedMoonName.GetLocalizedString(null) : null) ?? moon.moonName;
+		}
+		return "";
+	}
+
+	// Token: 0x0600228D RID: 8845 RVA: 0x00181A5D File Offset: 0x0017FC5D
+	public List<Moon.MoonAttribute> MoonGetAttributes(int _moonIndex)
+	{
+		if (_moonIndex - 1 >= 0 && this.moons.Count > _moonIndex - 1)
+		{
+			return this.moons[_moonIndex - 1].moonAttributes;
+		}
+		return new List<Moon.MoonAttribute>();
+	}
+
+	// Token: 0x0600228E RID: 8846 RVA: 0x00181A8E File Offset: 0x0017FC8E
+	public Texture MoonGetIcon(int _moonIndex)
+	{
+		if (_moonIndex - 1 >= 0 && this.moons.Count > _moonIndex - 1)
+		{
+			return this.moons[_moonIndex - 1].moonIcon;
+		}
+		return null;
+	}
+
+	// Token: 0x0600228F RID: 8847 RVA: 0x00181ABC File Offset: 0x0017FCBC
+	public void UpdateMoonLevel()
+	{
+		this.moonLevelPrev = this.moonLevel;
+		this.moonLevel = this.CalculateMoonLevel(this.levelsCompleted);
+		if (this.moonLevel != this.moonLevelPrev && this.moons.Count >= this.moonLevel)
+		{
+			this.moonLevelChanged = true;
+		}
+	}
+
+	// Token: 0x06002290 RID: 8848 RVA: 0x00181B0F File Offset: 0x0017FD0F
+	public int CalculateMoonLevel(int _levelsCompleted)
+	{
+		return (_levelsCompleted + 1) / 5;
+	}
+
+	// Token: 0x06002291 RID: 8849 RVA: 0x00181B18 File Offset: 0x0017FD18
+	public void UpdateSteamRichPresence()
+	{
+		int _setting = DataDirector.instance.SettingValueFetch(DataDirector.Setting.RichPresence);
+		int _debugSetting = (_setting == 2 && Debug.isDebugBuild) ? 1 : _setting;
+		string currentState = "In Menu";
+		string currentDetails = null;
+		if (this.levelCurrent == this.levelMainMenu || this.levelCurrent == this.levelSplashScreen || SemiFunc.RunIsTutorial() || SemiFunc.RunIsLobbyMenu())
+		{
+			if (_setting == 2)
+			{
+				currentDetails = this.levelCurrent.NarrativeName;
+			}
+			if (SteamClient.IsValid)
+			{
+				string text;
+				if (_debugSetting != 1)
+				{
+					if (_debugSetting == 2)
+					{
+						text = this.levelCurrent.NarrativeName;
+					}
+					else
+					{
+						text = null;
+					}
+				}
+				else
+				{
+					text = currentState;
+				}
+				string levelName = text;
+				SteamFriends.SetRichPresence("levelname", levelName);
+				SteamFriends.SetRichPresence("levelnum", null);
+				SteamFriends.SetRichPresence("steam_display", string.IsNullOrEmpty(levelName) ? null : "#Status_LevelName");
+			}
+		}
+		else
+		{
+			string levelStr = (this.levelsCompleted + 1).ToString();
+			currentState = ((_setting == 1) ? "In Game" : (SemiFunc.RunIsArena() ? "In Arena" : (SemiFunc.RunIsLobby() ? "In Truck" : (SemiFunc.RunIsShop() ? "In Shop" : "In Game"))));
+			if (_setting == 2)
+			{
+				currentDetails = "Level " + levelStr;
+				if (!Debug.isDebugBuild)
+				{
+					currentDetails = currentDetails + " - " + this.levelCurrent.NarrativeName;
+				}
+			}
+			if (SteamClient.IsValid)
+			{
+				string text;
+				if (_debugSetting != 1)
+				{
+					if (_debugSetting == 2)
+					{
+						text = this.levelCurrent.NarrativeName;
+					}
+					else
+					{
+						text = null;
+					}
+				}
+				else
+				{
+					text = currentState;
+				}
+				string levelName2 = text;
+				SteamFriends.SetRichPresence("levelname", levelName2);
+				SteamFriends.SetRichPresence("levelnum", (_setting == 2) ? levelStr : null);
+				SteamFriends.SetRichPresence("steam_display", string.IsNullOrEmpty(levelName2) ? null : ((_setting == 2) ? "#Status_LevelNameNum" : "#Status_LevelName"));
+			}
+		}
+		DiscordManager discordManager = DiscordManager.instance;
+		if (discordManager == null)
+		{
+			return;
+		}
+		discordManager.UpdateDiscordRichPresence(currentState, currentDetails);
+	}
+
+	// Token: 0x06002292 RID: 8850 RVA: 0x00181CF8 File Offset: 0x0017FEF8
+	public void AllPlayersDeadSet(bool _set)
+	{
+		if (!SemiFunc.IsMasterClientOrSingleplayer())
+		{
+			return;
+		}
+		if (this.allPlayersDead != _set)
+		{
+			this.allPlayersDead = _set;
+			if (GameManager.Multiplayer())
+			{
+				this.runManagerPUN.photonView.RPC("AllPlayersDeadRPC", RpcTarget.OthersBuffered, new object[]
+				{
+					this.allPlayersDead
+				});
+			}
+		}
+	}
+
+	// Token: 0x06002293 RID: 8851 RVA: 0x00181D50 File Offset: 0x0017FF50
+	public void GameDirectorStart()
+	{
+		if (this.SceneHandoffCancelling)
+		{
+			return;
+		}
+		if (!this.SceneHandoffActive)
+		{
+			this.sessionLeaveState = RunManager.SessionLeaveState.Idle;
+			this.sceneSwitchCompleted = false;
+			this.sceneSwitchTutorial = false;
+		}
+		this.runStarted = true;
+		this.allPlayersDeadCheckDisabled = false;
+		this.AllPlayersDeadSet(false);
+		this.cosmeticWorldObjectCooldown = Mathf.Max(60f, 60f * (float)ValuableDirector.instance.CosmeticWorldObjectLevelLoopsClampedGet());
+	}
+
+	// Token: 0x04003825 RID: 14373
+	[Tooltip("Increment this if the splash screen has changed and should be forced to show again")]
+	[Space]
+	public int splashScreenLatestVersion;
+
+	// Token: 0x04003826 RID: 14374
+	public static RunManager instance;
+
+	// Token: 0x04003827 RID: 14375
+	internal int saveLevel;
+
+	// Token: 0x04003828 RID: 14376
+	internal int loadLevel;
+
+	// Token: 0x04003829 RID: 14377
+	internal Level debugLevel;
+
+	// Token: 0x0400382A RID: 14378
+	internal bool localSingleplayerTest;
+
+	// Token: 0x0400382B RID: 14379
+	internal bool localMultiplayerTest;
+
+	// Token: 0x0400382C RID: 14380
+	internal bool runStarted;
+
+	// Token: 0x0400382D RID: 14381
+	internal RunManagerPUN runManagerPUN;
+
+	// Token: 0x0400382E RID: 14382
+	[Space]
+	public Level levelCurrent;
+
+	// Token: 0x0400382F RID: 14383
+	public int levelsCompleted;
+
+	// Token: 0x04003830 RID: 14384
+	internal Level levelPrevious;
+
+	// Token: 0x04003831 RID: 14385
+	private Level previousRunLevel;
+
+	// Token: 0x04003832 RID: 14386
+	private Level previousShopLevel;
+
+	// Token: 0x04003833 RID: 14387
+	internal bool restarting;
+
+	// Token: 0x04003834 RID: 14388
+	internal bool restartingDone;
+
+	// Token: 0x04003835 RID: 14389
+	internal int levelsMax = 10;
+
+	// Token: 0x04003836 RID: 14390
+	[Space]
+	public Level levelLobby;
+
+	// Token: 0x04003837 RID: 14391
+	public Level levelLobbyMenu;
+
+	// Token: 0x04003838 RID: 14392
+	public Level levelMainMenu;
+
+	// Token: 0x04003839 RID: 14393
+	public Level levelRecording;
+
+	// Token: 0x0400383A RID: 14394
+	public Level levelSplashScreen;
+
+	// Token: 0x0400383B RID: 14395
+	public Level levelTutorial;
+
+	// Token: 0x0400383C RID: 14396
+	[Space]
+	public List<Level> levelShop;
+
+	// Token: 0x0400383D RID: 14397
+	[Space]
+	public List<Level> levelArena;
+
+	// Token: 0x0400383E RID: 14398
+	[Space]
+	public List<Level> levels;
+
+	// Token: 0x0400383F RID: 14399
+	internal int runLives = 3;
+
+	// Token: 0x04003840 RID: 14400
+	internal bool levelFailed;
+
+	// Token: 0x04003841 RID: 14401
+	internal bool waitToChangeScene;
+
+	// Token: 0x04003842 RID: 14402
+	internal bool lobbyJoin;
+
+	// Token: 0x04003843 RID: 14403
+	internal bool masterSwitched;
+
+	// Token: 0x04003844 RID: 14404
+	internal bool gameOver;
+
+	// Token: 0x04003845 RID: 14405
+	internal bool allPlayersDead;
+
+	// Token: 0x04003846 RID: 14406
+	internal bool allPlayersDeadCheckDisabled;
+
+	// Token: 0x04003847 RID: 14407
+	[Space]
+	public List<Moon> moons = new List<Moon>();
+
+	// Token: 0x04003848 RID: 14408
+	private int moonLevelPrev;
+
+	// Token: 0x04003849 RID: 14409
+	internal int moonLevel;
+
+	// Token: 0x0400384A RID: 14410
+	internal bool moonLevelChanged;
+
+	// Token: 0x0400384B RID: 14411
+	[Space]
+	public List<EnemySetup> enemiesSpawned;
+
+	// Token: 0x0400384C RID: 14412
+	private List<EnemySetup> enemiesSpawnedToDelete = new List<EnemySetup>();
+
+	// Token: 0x0400384D RID: 14413
+	internal bool skipLoadingUI = true;
+
+	// Token: 0x0400384E RID: 14414
+	internal Color loadingFadeColor = Color.black;
+
+	// Token: 0x0400384F RID: 14415
+	internal float loadingAnimationTime;
+
+	// Token: 0x04003850 RID: 14416
+	internal List<PlayerVoiceChat> voiceChats = new List<PlayerVoiceChat>();
+
+	// Token: 0x04003851 RID: 14417
+	internal bool levelIsShop;
+
+	// Token: 0x04003852 RID: 14418
+	private RunManager.SceneHandoffState sceneHandoffState;
+
+	// Token: 0x04003853 RID: 14419
+	private RunManager.SessionLeaveState sessionLeaveState;
+
+	// Token: 0x04003854 RID: 14420
+	private int sceneHandoffToken;
+
+	// Token: 0x04003855 RID: 14421
+	private int sceneHandoffReloadHandle;
+
+	// Token: 0x04003856 RID: 14422
+	private Room sceneHandoffRoom;
+
+	// Token: 0x04003857 RID: 14423
+	private int sceneHandoffMaster;
+
+	// Token: 0x04003858 RID: 14424
+	private bool sceneHandoffNativePending;
+
+	// Token: 0x04003859 RID: 14425
+	private float sceneHandoffNativeTimer;
+
+	// Token: 0x0400385A RID: 14426
+	private bool sceneHandoffMultiplayer;
+
+	// Token: 0x0400385B RID: 14427
+	private bool sceneSwitchCompleted;
+
+	// Token: 0x0400385C RID: 14428
+	private bool sceneSwitchTutorial;
+
+	// Token: 0x0400385D RID: 14429
+	private LocalizedAsset sceneHandoffHeader;
+
+	// Token: 0x0400385E RID: 14430
+	private LocalizedAsset sceneHandoffCause;
+
+	// Token: 0x0400385F RID: 14431
+	private LocalizedAsset sceneHandoffStuck;
+
+	// Token: 0x04003860 RID: 14432
+	private LocalizedAsset sceneHandoffHost;
+
+	// Token: 0x04003861 RID: 14433
+	private LocalizedAsset sceneHandoffButton;
+
+	// Token: 0x04003862 RID: 14434
+	internal Dictionary<string, Object> singleplayerPool = new Dictionary<string, Object>();
+
+	// Token: 0x04003863 RID: 14435
+	internal MultiplayerPool multiplayerPool = new MultiplayerPool();
+
+	// Token: 0x04003864 RID: 14436
+	internal float cosmeticWorldObjectCooldown;
+
+	// Token: 0x04003865 RID: 14437
+	internal int cosmeticWorldObjectBadLuckCount;
+
+	// Token: 0x04003866 RID: 14438
+	internal int megaModuleBadLuckCount;
+
+	// Token: 0x04003867 RID: 14439
+	internal int megaModuleCooldownCount;
+
+	// Token: 0x02000392 RID: 914
+	public enum ChangeLevelType
+	{
+		// Token: 0x04003869 RID: 14441
+		Normal,
+		// Token: 0x0400386A RID: 14442
+		RunLevel,
+		// Token: 0x0400386B RID: 14443
+		Tutorial,
+		// Token: 0x0400386C RID: 14444
+		LobbyMenu,
+		// Token: 0x0400386D RID: 14445
+		MainMenu,
+		// Token: 0x0400386E RID: 14446
+		Shop,
+		// Token: 0x0400386F RID: 14447
+		Recording
+	}
+
+	// Token: 0x02000393 RID: 915
+	public enum SaveLevel
+	{
+		// Token: 0x04003871 RID: 14449
+		RunLevel,
+		// Token: 0x04003872 RID: 14450
+		Shop,
+		// Token: 0x04003873 RID: 14451
+		Lobby
+	}
+
+	// Token: 0x02000394 RID: 916
+	private enum SceneHandoffState
+	{
+		// Token: 0x04003875 RID: 14453
+		Idle,
+		// Token: 0x04003876 RID: 14454
+		FirstLeg,
+		// Token: 0x04003877 RID: 14455
+		Waiting,
+		// Token: 0x04003878 RID: 14456
+		Cancelling
+	}
+
+	// Token: 0x02000395 RID: 917
+	private enum SessionLeaveState
+	{
+		// Token: 0x0400387A RID: 14458
+		Idle,
+		// Token: 0x0400387B RID: 14459
+		Waiting,
+		// Token: 0x0400387C RID: 14460
+		Loading
+	}
+}
