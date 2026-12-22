@@ -1,0 +1,1095 @@
+using System;
+using System.Collections;
+using System.Collections.Generic;
+using System.Linq;
+using Photon.Pun;
+using Photon.Realtime;
+using UnityEngine;
+
+// Token: 0x020007BE RID: 1982
+public class ValuableDirector : MonoBehaviour
+{
+	// Token: 0x0600448B RID: 17547 RVA: 0x002AF4BB File Offset: 0x002AD6BB
+	[RuntimeInitializeOnLoadMethod(RuntimeInitializeLoadType.SubsystemRegistration)]
+	private static void RuntimeInitializeOnLoad()
+	{
+		ValuableDirector.instance = null;
+	}
+
+	// Token: 0x0600448C RID: 17548 RVA: 0x002AF4C3 File Offset: 0x002AD6C3
+	private void Awake()
+	{
+		ValuableDirector.instance = this;
+		this.PhotonView = base.GetComponent<PhotonView>();
+	}
+
+	// Token: 0x0600448D RID: 17549 RVA: 0x002AF4D7 File Offset: 0x002AD6D7
+	private void Start()
+	{
+		if (SemiFunc.IsMultiplayer() && !SemiFunc.IsMasterClient())
+		{
+			base.StartCoroutine(this.SetupClient());
+		}
+		if (SemiFunc.IsMasterClientOrSingleplayer())
+		{
+			base.StartCoroutine(this.SoftLockLogic());
+		}
+	}
+
+	// Token: 0x0600448E RID: 17550 RVA: 0x002AF508 File Offset: 0x002AD708
+	private IEnumerator SoftLockLogic()
+	{
+		if (!LevelGenerator.Instance.Generated)
+		{
+			yield return new WaitForSeconds(0.1f);
+		}
+		for (;;)
+		{
+			yield return new WaitForSeconds(5f);
+			if (this.SoftLockExtractionCheck())
+			{
+				float _totalValue = 0f;
+				List<ValuableObject> _allValuables = Object.FindObjectsByType<ValuableObject>(FindObjectsInactive.Exclude, FindObjectsSortMode.None).ToList<ValuableObject>();
+				foreach (ValuableObject _valuable in _allValuables)
+				{
+					if (_valuable && (!_valuable.physGrabObject || !_valuable.physGrabObject.dead))
+					{
+						_totalValue += _valuable.dollarValueCurrent;
+						yield return null;
+					}
+				}
+				List<ValuableObject>.Enumerator enumerator = default(List<ValuableObject>.Enumerator);
+				if (_totalValue < (float)RoundDirector.instance.extractionHaulGoal)
+				{
+					float _spawnTargetValue = (float)RoundDirector.instance.extractionHaulGoal - _totalValue;
+					List<ValuableVolume> _valuableVolumes = Object.FindObjectsByType<ValuableVolume>(FindObjectsInactive.Exclude, FindObjectsSortMode.None).ToList<ValuableVolume>();
+					_valuableVolumes = _valuableVolumes.FindAll((ValuableVolume x) => x.VolumeType <= ValuableVolume.Type.Big);
+					if (_valuableVolumes.Count > 0)
+					{
+						int _volumeIndex = 0;
+						while (_spawnTargetValue > 0f && this.SoftLockExtractionCheck())
+						{
+							ValuableVolume _volume = _valuableVolumes[_volumeIndex];
+							if (_volume)
+							{
+								bool _tooClose = false;
+								foreach (PlayerAvatar _player in SemiFunc.PlayerGetList())
+								{
+									if (_player && Vector3.Distance(_player.transform.position, _volume.transform.position) < 20f)
+									{
+										_tooClose = true;
+										break;
+									}
+								}
+								if (!_tooClose && _volume.OverlapBoxCheck(SemiFunc.LayerMaskGetPhysGrabObject()).Length == 0)
+								{
+									PrefabRef _valuable2 = null;
+									switch (_volume.VolumeType)
+									{
+									case ValuableVolume.Type.Tiny:
+										if (this.tinyValuables.Count > 0)
+										{
+											_valuable2 = this.tinyValuables[Random.Range(0, this.tinyValuables.Count)];
+										}
+										break;
+									case ValuableVolume.Type.Small:
+										if (this.smallValuables.Count > 0)
+										{
+											_valuable2 = this.smallValuables[Random.Range(0, this.smallValuables.Count)];
+										}
+										break;
+									case ValuableVolume.Type.Medium:
+										if (this.mediumValuables.Count > 0)
+										{
+											_valuable2 = this.mediumValuables[Random.Range(0, this.mediumValuables.Count)];
+										}
+										break;
+									case ValuableVolume.Type.Big:
+										if (this.bigValuables.Count > 0)
+										{
+											_valuable2 = this.bigValuables[Random.Range(0, this.bigValuables.Count)];
+										}
+										break;
+									}
+									if (_valuable2 != null)
+									{
+										ValuableObject _spawnedValuable = this.SpawnValuable(_valuable2, _volume);
+										if (!_spawnedValuable)
+										{
+											break;
+										}
+										_spawnTargetValue -= _spawnedValuable.dollarValueCurrent;
+									}
+								}
+							}
+							yield return new WaitForSeconds(0.1f);
+							int num = _volumeIndex;
+							_volumeIndex = num + 1;
+							if (_volumeIndex >= _valuableVolumes.Count)
+							{
+								_volumeIndex = 0;
+							}
+						}
+						_valuableVolumes = null;
+					}
+				}
+			}
+		}
+		yield break;
+		yield break;
+	}
+
+	// Token: 0x0600448F RID: 17551 RVA: 0x002AF517 File Offset: 0x002AD717
+	private bool SoftLockExtractionCheck()
+	{
+		return this.valuableDebug == ValuableDirector.ValuableDebug.Normal && RoundDirector.instance.extractionPointActive && RoundDirector.instance.extractionPointCurrent && RoundDirector.instance.extractionPointCurrent.currentState == ExtractionPoint.State.Active;
+	}
+
+	// Token: 0x06004490 RID: 17552 RVA: 0x002AF553 File Offset: 0x002AD753
+	public IEnumerator SetupClient()
+	{
+		while (this.valuableTargetAmount == -1)
+		{
+			yield return new WaitForSeconds(0.1f);
+		}
+		while (this.valuableSpawnAmount < this.valuableTargetAmount)
+		{
+			yield return new WaitForSeconds(0.1f);
+		}
+		this.PhotonView.RPC("PlayerReadyValuableRPC", RpcTarget.MasterClient, Array.Empty<object>());
+		while (this.cosmeticWorldObjectTargetAmount == -1)
+		{
+			yield return new WaitForSeconds(0.1f);
+		}
+		while (this.cosmeticWorldObjectSpawnAmount < this.cosmeticWorldObjectTargetAmount)
+		{
+			yield return new WaitForSeconds(0.1f);
+		}
+		this.PhotonView.RPC("PlayerReadyCosmeticWorldObjectRPC", RpcTarget.MasterClient, Array.Empty<object>());
+		yield break;
+	}
+
+	// Token: 0x06004491 RID: 17553 RVA: 0x002AF562 File Offset: 0x002AD762
+	public IEnumerator SetupHost()
+	{
+		if (SemiFunc.RunGetDifficultyMultiplier2() > 0f && !SemiFunc.RunIsArena())
+		{
+			float _difficulty = SemiFunc.RunGetDifficultyMultiplier2();
+			this.totalMaxValue = (float)Mathf.RoundToInt(this.totalMaxValueCurve2.Evaluate(_difficulty));
+			this.tinyMaxAmount = Mathf.RoundToInt(this.tinyMaxAmountCurve2.Evaluate(_difficulty));
+			this.smallMaxAmount = Mathf.RoundToInt(this.smallMaxAmountCurve2.Evaluate(_difficulty));
+			this.mediumMaxAmount = Mathf.RoundToInt(this.mediumMaxAmountCurve2.Evaluate(_difficulty));
+			this.bigMaxAmount = Mathf.RoundToInt(this.bigMaxAmountCurve2.Evaluate(_difficulty));
+			this.wideMaxAmount = Mathf.RoundToInt(this.wideMaxAmountCurve2.Evaluate(_difficulty));
+			this.tallMaxAmount = Mathf.RoundToInt(this.tallMaxAmountCurve2.Evaluate(_difficulty));
+			this.veryTallMaxAmount = Mathf.RoundToInt(this.veryTallMaxAmountCurve2.Evaluate(_difficulty));
+		}
+		else
+		{
+			float _difficulty2 = SemiFunc.RunGetDifficultyMultiplier1();
+			if (SemiFunc.RunIsArena())
+			{
+				_difficulty2 = 0.75f;
+			}
+			this.totalMaxValue = (float)Mathf.RoundToInt(this.totalMaxValueCurve1.Evaluate(_difficulty2));
+			this.tinyMaxAmount = Mathf.RoundToInt(this.tinyMaxAmountCurve1.Evaluate(_difficulty2));
+			this.smallMaxAmount = Mathf.RoundToInt(this.smallMaxAmountCurve1.Evaluate(_difficulty2));
+			this.mediumMaxAmount = Mathf.RoundToInt(this.mediumMaxAmountCurve1.Evaluate(_difficulty2));
+			this.bigMaxAmount = Mathf.RoundToInt(this.bigMaxAmountCurve1.Evaluate(_difficulty2));
+			this.wideMaxAmount = Mathf.RoundToInt(this.wideMaxAmountCurve1.Evaluate(_difficulty2));
+			this.tallMaxAmount = Mathf.RoundToInt(this.tallMaxAmountCurve1.Evaluate(_difficulty2));
+			this.veryTallMaxAmount = Mathf.RoundToInt(this.veryTallMaxAmountCurve1.Evaluate(_difficulty2));
+		}
+		if (SemiFunc.RunIsArena())
+		{
+			this.totalMaxAmount /= 2;
+			this.tinyMaxAmount /= 3;
+			this.smallMaxAmount /= 3;
+			this.mediumMaxAmount /= 3;
+			this.bigMaxAmount /= 3;
+			this.wideMaxAmount /= 2;
+			this.tallMaxAmount /= 2;
+			this.veryTallMaxAmount /= 2;
+		}
+		foreach (LevelValuables preset in LevelGenerator.Instance.Level.ValuablePresets)
+		{
+			this.tinyValuables.AddRange(preset.tiny);
+			this.smallValuables.AddRange(preset.small);
+			this.mediumValuables.AddRange(preset.medium);
+			this.bigValuables.AddRange(preset.big);
+			this.wideValuables.AddRange(preset.wide);
+			this.tallValuables.AddRange(preset.tall);
+			this.veryTallValuables.AddRange(preset.veryTall);
+		}
+		if (GameManager.instance && GameManager.instance.IsWIPActive(DebugCommandHandler.WIPTypes.Valuable))
+		{
+			this.tinyValuables = this.GetPossibleValuables(this.tinyValuables);
+			this.smallValuables = this.GetPossibleValuables(this.smallValuables);
+			this.mediumValuables = this.GetPossibleValuables(this.mediumValuables);
+			this.bigValuables = this.GetPossibleValuables(this.bigValuables);
+			this.wideValuables = this.GetPossibleValuables(this.wideValuables);
+			this.tallValuables = this.GetPossibleValuables(this.tallValuables);
+			this.veryTallValuables = this.GetPossibleValuables(this.veryTallValuables);
+		}
+		List<ValuableVolume> _valuableVolumes = Object.FindObjectsByType<ValuableVolume>(FindObjectsSortMode.None).ToList<ValuableVolume>();
+		this.tinyVolumes = _valuableVolumes.FindAll((ValuableVolume x) => x.VolumeType == ValuableVolume.Type.Tiny);
+		this.tinyVolumes.Shuffle<ValuableVolume>();
+		this.smallVolumes = _valuableVolumes.FindAll((ValuableVolume x) => x.VolumeType == ValuableVolume.Type.Small);
+		this.smallVolumes.Shuffle<ValuableVolume>();
+		this.mediumVolumes = _valuableVolumes.FindAll((ValuableVolume x) => x.VolumeType == ValuableVolume.Type.Medium);
+		this.mediumVolumes.Shuffle<ValuableVolume>();
+		this.bigVolumes = _valuableVolumes.FindAll((ValuableVolume x) => x.VolumeType == ValuableVolume.Type.Big);
+		this.bigVolumes.Shuffle<ValuableVolume>();
+		this.wideVolumes = _valuableVolumes.FindAll((ValuableVolume x) => x.VolumeType == ValuableVolume.Type.Wide);
+		this.wideVolumes.Shuffle<ValuableVolume>();
+		this.tallVolumes = _valuableVolumes.FindAll((ValuableVolume x) => x.VolumeType == ValuableVolume.Type.Tall);
+		this.tallVolumes.Shuffle<ValuableVolume>();
+		this.veryTallVolumes = _valuableVolumes.FindAll((ValuableVolume x) => x.VolumeType == ValuableVolume.Type.VeryTall);
+		this.veryTallVolumes.Shuffle<ValuableVolume>();
+		if (this.valuableDebug == ValuableDirector.ValuableDebug.All)
+		{
+			this.totalMaxAmount = _valuableVolumes.Count;
+			this.totalMaxValue = 99999f;
+			this.tinyMaxAmount = this.tinyVolumes.Count;
+			this.smallMaxAmount = this.smallVolumes.Count;
+			this.mediumMaxAmount = this.mediumVolumes.Count;
+			this.bigMaxAmount = this.bigVolumes.Count;
+			this.wideMaxAmount = this.wideVolumes.Count;
+			this.tallMaxAmount = this.tallVolumes.Count;
+			this.veryTallMaxAmount = this.veryTallVolumes.Count;
+		}
+		if (this.valuableDebug == ValuableDirector.ValuableDebug.None || LevelGenerator.Instance.Level.ValuablePresets.Count <= 0)
+		{
+			this.totalMaxAmount = 0;
+			this.tinyMaxAmount = 0;
+			this.smallMaxAmount = 0;
+			this.mediumMaxAmount = 0;
+			this.bigMaxAmount = 0;
+			this.wideMaxAmount = 0;
+			this.tallMaxAmount = 0;
+			this.veryTallMaxAmount = 0;
+		}
+		this.valuableTargetAmount = 0;
+		string[] _names = new string[]
+		{
+			"Tiny",
+			"Small",
+			"Medium",
+			"Big",
+			"Wide",
+			"Tall",
+			"Very Tall"
+		};
+		int[] _maxAmount = new int[]
+		{
+			this.tinyMaxAmount,
+			this.smallMaxAmount,
+			this.mediumMaxAmount,
+			this.bigMaxAmount,
+			this.wideMaxAmount,
+			this.tallMaxAmount,
+			this.veryTallMaxAmount
+		};
+		List<ValuableVolume>[] _volumes = new List<ValuableVolume>[]
+		{
+			this.tinyVolumes,
+			this.smallVolumes,
+			this.mediumVolumes,
+			this.bigVolumes,
+			this.wideVolumes,
+			this.tallVolumes,
+			this.veryTallVolumes
+		};
+		string[] array = new string[]
+		{
+			this.tinyPath,
+			this.smallPath,
+			this.mediumPath,
+			this.bigPath,
+			this.widePath,
+			this.tallPath,
+			this.veryTallPath
+		};
+		int[] _chance = new int[]
+		{
+			this.tinyChance,
+			this.smallChance,
+			this.mediumChance,
+			this.bigChance,
+			this.wideChance,
+			this.tallChance,
+			this.veryTallChance
+		};
+		List<PrefabRef>[] _valuables = new List<PrefabRef>[]
+		{
+			this.tinyValuables,
+			this.smallValuables,
+			this.mediumValuables,
+			this.bigValuables,
+			this.wideValuables,
+			this.tallValuables,
+			this.veryTallValuables
+		};
+		int[] _volumeIndex = new int[7];
+		yield return LevelGenerator.Instance.PrefabsPrepare(_valuables.SelectMany((List<PrefabRef> _list) => _list), null, null);
+		double _valuableSpawnStartTime = Time.realtimeSinceStartupAsDouble;
+		int num;
+		for (int _i = 0; _i < this.totalMaxAmount; _i = num + 1)
+		{
+			float _chosenRarity = -1f;
+			int _chosenIndex = -1;
+			for (int _a = 0; _a < _names.Length; _a++)
+			{
+				if (_volumeIndex[_a] < _maxAmount[_a] && _volumeIndex[_a] < _volumes[_a].Count && _valuables[_a].Count != 0)
+				{
+					int _rarityCheck = Random.Range(0, _chance[_a]);
+					if ((float)_rarityCheck > _chosenRarity)
+					{
+						_chosenRarity = (float)_rarityCheck;
+						_chosenIndex = _a;
+					}
+				}
+			}
+			if (_chosenIndex == -1)
+			{
+				break;
+			}
+			ValuableVolume _volume = _volumes[_chosenIndex][_volumeIndex[_chosenIndex]];
+			PrefabRef _valuable = _valuables[_chosenIndex][Random.Range(0, _valuables[_chosenIndex].Count)];
+			this.SpawnValuable(_valuable, _volume);
+			_volumeIndex[_chosenIndex]++;
+			if (Time.realtimeSinceStartupAsDouble - _valuableSpawnStartTime >= 0.002)
+			{
+				yield return null;
+				_valuableSpawnStartTime = Time.realtimeSinceStartupAsDouble;
+			}
+			num = _i;
+		}
+		if (this.valuableTargetAmount < this.totalMaxAmount && DebugComputerCheck.instance && (DebugComputerCheck.instance.DebugDisable || !DebugComputerCheck.instance.LevelDebug || !DebugComputerCheck.instance.ModuleOverrideActive || DebugComputerCheck.instance.ModuleOverride == null))
+		{
+			for (int _a2 = 0; _a2 < _names.Length; _a2++)
+			{
+				if (_volumeIndex[_a2] < _maxAmount[_a2])
+				{
+					Debug.LogError("Could not spawn enough ''" + _names[_a2] + "'' valuables!");
+				}
+			}
+		}
+		if (SemiFunc.IsMultiplayer())
+		{
+			this.PhotonView.RPC("ValuablesTargetSetRPC", RpcTarget.All, new object[]
+			{
+				this.valuableTargetAmount
+			});
+		}
+		this.valuableSpawnPlayerReady++;
+		while (!this.SetupPlayersReady(this.valuableSpawnPlayerReadyList))
+		{
+			yield return null;
+		}
+		this.cosmeticWorldObjectTargetAmount = 0;
+		if (this.cosmeticWorldObjectDebug == ValuableDirector.CosmeticWorldObjectDebug.Normal && SemiFunc.RunIsLevel())
+		{
+			yield return LevelGenerator.Instance.PrefabsPrepare(from _setup in this.cosmeticWorldObjectSetups
+			select _setup.prefab, null, null);
+			int _i = this.CosmeticWorldObjectLevelLoopsGet();
+			int _cosmeticWorldObjectLevelLoopsClamped = this.CosmeticWorldObjectLevelLoopsClampedGet();
+			double _cosmeticSpawnStartTime = Time.realtimeSinceStartupAsDouble;
+			for (int _i2 = 0; _i2 <= _cosmeticWorldObjectLevelLoopsClamped; _i2 = num + 1)
+			{
+				float _curveEval;
+				if (_i2 < _i)
+				{
+					_curveEval = 1f;
+				}
+				else
+				{
+					_curveEval = (float)(RunManager.instance.levelsCompleted % this.cosmeticWorldObjectsLevelLoop) / (float)this.cosmeticWorldObjectsLevelLoop;
+				}
+				int _spawnChance = Mathf.RoundToInt(this.cosmeticWorldObjectsSpawnCurve.Evaluate(_curveEval) * 100f);
+				if (RunManager.instance.cosmeticWorldObjectBadLuckCount > 0)
+				{
+					_spawnChance += Mathf.RoundToInt((float)RunManager.instance.cosmeticWorldObjectBadLuckCount * 25f);
+				}
+				if (Random.Range(0, 100) < _spawnChance)
+				{
+					ValuableDirector.CosmeticWorldObjectSetup _cosmeticWorldObjectPicked = null;
+					float _cosmeticWorldObjectPickedValue = -1f;
+					foreach (ValuableDirector.CosmeticWorldObjectSetup _cosmeticWorldObject in this.cosmeticWorldObjectSetups)
+					{
+						int _cosmeticWorldObjectChance = Mathf.RoundToInt(_cosmeticWorldObject.chanceCurve.Evaluate(_curveEval) * 100f);
+						int _cosmeticWorldObjectChanceResult = Random.Range(0, _cosmeticWorldObjectChance);
+						if ((float)_cosmeticWorldObjectChanceResult > _cosmeticWorldObjectPickedValue)
+						{
+							_cosmeticWorldObjectPickedValue = (float)_cosmeticWorldObjectChanceResult;
+							_cosmeticWorldObjectPicked = _cosmeticWorldObject;
+						}
+					}
+					if (_cosmeticWorldObjectPicked != null)
+					{
+						this.SpawnCosmeticWorldObject(_cosmeticWorldObjectPicked.rarity, _volumeIndex, _volumes);
+						if (Time.realtimeSinceStartupAsDouble - _cosmeticSpawnStartTime >= 0.002)
+						{
+							yield return null;
+							_cosmeticSpawnStartTime = Time.realtimeSinceStartupAsDouble;
+						}
+					}
+				}
+				num = _i2;
+			}
+		}
+		else if (this.cosmeticWorldObjectDebug == ValuableDirector.CosmeticWorldObjectDebug.All)
+		{
+			this.SpawnCosmeticWorldObject(SemiFunc.Rarity.Common, _volumeIndex, _volumes);
+			yield return null;
+			this.SpawnCosmeticWorldObject(SemiFunc.Rarity.Uncommon, _volumeIndex, _volumes);
+			yield return null;
+			this.SpawnCosmeticWorldObject(SemiFunc.Rarity.Rare, _volumeIndex, _volumes);
+			yield return null;
+			this.SpawnCosmeticWorldObject(SemiFunc.Rarity.UltraRare, _volumeIndex, _volumes);
+			yield return null;
+		}
+		if (SemiFunc.IsMultiplayer())
+		{
+			this.PhotonView.RPC("CosmeticWorldObjectTargetSetRPC", RpcTarget.All, new object[]
+			{
+				this.cosmeticWorldObjectTargetAmount
+			});
+		}
+		yield return null;
+		this.cosmeticWorldObjectSpawnPlayerReady++;
+		while (!this.SetupPlayersReady(this.cosmeticWorldObjectSpawnPlayerReadyList))
+		{
+			yield return null;
+		}
+		this.VolumesAndSwitchSetup();
+		while (!this.VolumesAndSwitchReady())
+		{
+			yield return null;
+		}
+		this.setupComplete = true;
+		yield break;
+	}
+
+	// Token: 0x06004492 RID: 17554 RVA: 0x002AF574 File Offset: 0x002AD774
+	private List<PrefabRef> GetPossibleValuables(List<PrefabRef> _valuables)
+	{
+		List<PrefabRef> _finalized = (from x in _valuables
+		where x.IsFinalized
+		select x).ToList<PrefabRef>();
+		if (_finalized.Count <= 0)
+		{
+			return _valuables;
+		}
+		return _finalized;
+	}
+
+	// Token: 0x06004493 RID: 17555 RVA: 0x002AF5B8 File Offset: 0x002AD7B8
+	private ValuableObject SpawnValuable(PrefabRef _valuable, ValuableVolume _volume)
+	{
+		GameObject _spawnObject;
+		if (GameManager.instance.gameMode == 0)
+		{
+			_spawnObject = Object.Instantiate<GameObject>(_valuable.Prefab, _volume.transform.position, _volume.transform.rotation);
+		}
+		else
+		{
+			_spawnObject = PhotonNetwork.InstantiateRoomObject(_valuable.ResourcePath, _volume.transform.position, _volume.transform.rotation, 0, null);
+		}
+		if (!_spawnObject)
+		{
+			Debug.LogError(string.Concat(new string[]
+			{
+				"couldn't spawn valuable ",
+				_valuable.ResourcePath,
+				" in module ",
+				SemiFunc.ModuleNameGet(_volume.transform),
+				"... check its prefab ref in the valuable list... it needs a prefab inside a Resources folder or a loaded asset bundle... skipping it so the level can finish loading"
+			}), _volume);
+			return null;
+		}
+		ValuableObject _valuableObject = _spawnObject.GetComponent<ValuableObject>();
+		_valuableObject.DollarValueSetLogic();
+		this.valuableTargetAmount++;
+		this.totalCurrentValue += _valuableObject.dollarValueCurrent * 0.001f;
+		if (this.totalCurrentValue > this.totalMaxValue)
+		{
+			this.totalMaxAmount = this.valuableTargetAmount;
+		}
+		return _valuableObject;
+	}
+
+	// Token: 0x06004494 RID: 17556 RVA: 0x002AF6B2 File Offset: 0x002AD8B2
+	[PunRPC]
+	private void ValuablesTargetSetRPC(int _amount, PhotonMessageInfo _info = default(PhotonMessageInfo))
+	{
+		if (!SemiFunc.MasterOnlyRPC(_info))
+		{
+			return;
+		}
+		this.valuableTargetAmount = _amount;
+	}
+
+	// Token: 0x06004495 RID: 17557 RVA: 0x002AF6C4 File Offset: 0x002AD8C4
+	[PunRPC]
+	private void PlayerReadyValuableRPC(PhotonMessageInfo _info = default(PhotonMessageInfo))
+	{
+		if (!SemiFunc.IsMasterClientOrSingleplayer())
+		{
+			return;
+		}
+		if (!this.valuableSpawnPlayerReadyList.Contains(_info.Sender))
+		{
+			this.valuableSpawnPlayerReadyList.Add(_info.Sender);
+			this.valuableSpawnPlayerReady++;
+		}
+	}
+
+	// Token: 0x06004496 RID: 17558 RVA: 0x002AF700 File Offset: 0x002AD900
+	public int CosmeticWorldObjectLevelLoopsGet()
+	{
+		return RunManager.instance.levelsCompleted / this.cosmeticWorldObjectsLevelLoop;
+	}
+
+	// Token: 0x06004497 RID: 17559 RVA: 0x002AF713 File Offset: 0x002AD913
+	public int CosmeticWorldObjectLevelLoopsClampedGet()
+	{
+		return Mathf.Clamp(this.CosmeticWorldObjectLevelLoopsGet(), 0, this.cosmeticWorldObjectsLevelLoopsMax);
+	}
+
+	// Token: 0x06004498 RID: 17560 RVA: 0x002AF728 File Offset: 0x002AD928
+	private void SpawnCosmeticWorldObject(SemiFunc.Rarity _cosmeticRarity, int[] _volumeIndex, List<ValuableVolume>[] _volumes)
+	{
+		int _volumeType = (int)this.cosmeticWorldObjectSetups[(int)_cosmeticRarity].volume;
+		if (_volumeIndex[_volumeType] >= _volumes[_volumeType].Count)
+		{
+			return;
+		}
+		ValuableVolume _volume = _volumes[_volumeType][_volumeIndex[_volumeType]];
+		_volumeIndex[_volumeType]++;
+		PrefabRef _prefab = this.cosmeticWorldObjectSetups[(int)_cosmeticRarity].prefab;
+		GameObject _spawnObject;
+		if (GameManager.instance.gameMode == 0)
+		{
+			_spawnObject = Object.Instantiate<GameObject>(_prefab.Prefab, _volume.transform.position, _volume.transform.rotation);
+		}
+		else
+		{
+			_spawnObject = PhotonNetwork.InstantiateRoomObject(_prefab.ResourcePath, _volume.transform.position, _volume.transform.rotation, 0, null);
+		}
+		if (!_spawnObject)
+		{
+			Debug.LogError(string.Concat(new string[]
+			{
+				"couldn't spawn cosmetic world object ",
+				_prefab.ResourcePath,
+				" in module ",
+				SemiFunc.ModuleNameGet(_volume.transform),
+				"... check its prefab ref in the cosmetic world object setups... it needs a prefab inside a Resources folder... skipping it so the level can finish loading"
+			}), _volume);
+			return;
+		}
+		this.cosmeticWorldObjectTargetAmount++;
+		RunManager.instance.cosmeticWorldObjectBadLuckCount = 0;
+	}
+
+	// Token: 0x06004499 RID: 17561 RVA: 0x002AF835 File Offset: 0x002ADA35
+	[PunRPC]
+	private void CosmeticWorldObjectTargetSetRPC(int _amount, PhotonMessageInfo _info = default(PhotonMessageInfo))
+	{
+		if (!SemiFunc.MasterOnlyRPC(_info))
+		{
+			return;
+		}
+		this.cosmeticWorldObjectTargetAmount = _amount;
+	}
+
+	// Token: 0x0600449A RID: 17562 RVA: 0x002AF847 File Offset: 0x002ADA47
+	[PunRPC]
+	private void PlayerReadyCosmeticWorldObjectRPC(PhotonMessageInfo _info = default(PhotonMessageInfo))
+	{
+		if (!SemiFunc.IsMasterClientOrSingleplayer())
+		{
+			return;
+		}
+		if (!this.cosmeticWorldObjectSpawnPlayerReadyList.Contains(_info.Sender))
+		{
+			this.cosmeticWorldObjectSpawnPlayerReadyList.Add(_info.Sender);
+			this.cosmeticWorldObjectSpawnPlayerReady++;
+		}
+	}
+
+	// Token: 0x0600449B RID: 17563 RVA: 0x002AF884 File Offset: 0x002ADA84
+	public void VolumesAndSwitchSetup()
+	{
+		if (GameManager.instance.gameMode == 0)
+		{
+			this.VolumesAndSwitchSetupRPC(default(PhotonMessageInfo));
+			return;
+		}
+		this.PhotonView.RPC("VolumesAndSwitchSetupRPC", RpcTarget.All, Array.Empty<object>());
+	}
+
+	// Token: 0x0600449C RID: 17564 RVA: 0x002AF8C3 File Offset: 0x002ADAC3
+	[PunRPC]
+	private void VolumesAndSwitchSetupRPC(PhotonMessageInfo _info = default(PhotonMessageInfo))
+	{
+		if (!SemiFunc.MasterOnlyRPC(_info))
+		{
+			return;
+		}
+		if (this.volumeSetupState != ValuableDirector.VolumeSetupState.Idle)
+		{
+			return;
+		}
+		if (!this.VolumesAndSwitchSetupActive())
+		{
+			return;
+		}
+		this.volumeSetupState = ValuableDirector.VolumeSetupState.Running;
+		base.StartCoroutine(this.VolumesAndSwitchSetupRoutine());
+	}
+
+	// Token: 0x0600449D RID: 17565 RVA: 0x002AF8F4 File Offset: 0x002ADAF4
+	private IEnumerator VolumesAndSwitchSetupRoutine()
+	{
+		double _frameStart = Time.realtimeSinceStartupAsDouble;
+		ValuableVolume[] _valuableVolumes = Object.FindObjectsByType<ValuableVolume>(FindObjectsInactive.Include, FindObjectsSortMode.None);
+		foreach (ValuableVolume _volume in _valuableVolumes)
+		{
+			if (Time.realtimeSinceStartupAsDouble - _frameStart >= 0.004)
+			{
+				yield return null;
+				_frameStart = Time.realtimeSinceStartupAsDouble;
+			}
+			if (!this.VolumesAndSwitchSetupActive())
+			{
+				yield break;
+			}
+			if (_volume)
+			{
+				try
+				{
+					_volume.Setup();
+				}
+				catch (Exception _exception)
+				{
+					Debug.LogError(string.Concat(new string[]
+					{
+						"valuable volume ",
+						_volume.name,
+						" in module ",
+						SemiFunc.ModuleNameGet(_volume.transform),
+						" broke during setup... the exception below shows where... skipping it so loading can finish"
+					}), _volume);
+					Debug.LogException(_exception, _volume);
+				}
+				_volume = null;
+			}
+		}
+		ValuableVolume[] array = null;
+		ValuablePropSwitch[] _valuablePropSwitches = Object.FindObjectsByType<ValuablePropSwitch>(FindObjectsInactive.Include, FindObjectsSortMode.None);
+		foreach (ValuablePropSwitch _switch in _valuablePropSwitches)
+		{
+			if (Time.realtimeSinceStartupAsDouble - _frameStart >= 0.004)
+			{
+				yield return null;
+				_frameStart = Time.realtimeSinceStartupAsDouble;
+			}
+			if (!this.VolumesAndSwitchSetupActive())
+			{
+				yield break;
+			}
+			if (_switch)
+			{
+				try
+				{
+					_switch.Setup();
+				}
+				catch (Exception _exception2)
+				{
+					Debug.LogError(string.Concat(new string[]
+					{
+						"valuable prop switch ",
+						_switch.name,
+						" in module ",
+						SemiFunc.ModuleNameGet(_switch.transform),
+						" broke during setup... the exception below shows where... skipping it so loading can finish"
+					}), _switch);
+					Debug.LogException(_exception2, _switch);
+				}
+				_switch = null;
+			}
+		}
+		ValuablePropSwitch[] array2 = null;
+		if (!this.VolumesAndSwitchSetupActive())
+		{
+			yield break;
+		}
+		this.volumeSetupState = ValuableDirector.VolumeSetupState.Ready;
+		if (GameManager.instance.gameMode == 0)
+		{
+			this.VolumesAndSwitchReadyRPC(default(PhotonMessageInfo));
+		}
+		else
+		{
+			this.PhotonView.RPC("VolumesAndSwitchReadyRPC", RpcTarget.MasterClient, Array.Empty<object>());
+		}
+		yield break;
+	}
+
+	// Token: 0x0600449E RID: 17566 RVA: 0x002AF903 File Offset: 0x002ADB03
+	private bool VolumesAndSwitchSetupActive()
+	{
+		if (base.isActiveAndEnabled && (!NetworkManager.instance || !NetworkManager.instance.leavePhotonRoom))
+		{
+			return true;
+		}
+		this.volumeSetupState = ValuableDirector.VolumeSetupState.Cancelled;
+		return false;
+	}
+
+	// Token: 0x0600449F RID: 17567 RVA: 0x002AF92F File Offset: 0x002ADB2F
+	private bool VolumesAndSwitchReady()
+	{
+		return this.volumeSetupState == ValuableDirector.VolumeSetupState.Ready && this.SetupPlayersReady(this.switchSetupPlayerReadyList);
+	}
+
+	// Token: 0x060044A0 RID: 17568 RVA: 0x002AF948 File Offset: 0x002ADB48
+	private bool SetupPlayersReady(List<Player> _readyPlayers)
+	{
+		if (!SemiFunc.IsMultiplayer())
+		{
+			return true;
+		}
+		Room _room = PhotonNetwork.CurrentRoom;
+		if (_room == null || _room.PlayerCount == 0)
+		{
+			return false;
+		}
+		foreach (Player _player in _room.Players.Values)
+		{
+			if (!_player.IsLocal && !_readyPlayers.Contains(_player))
+			{
+				return false;
+			}
+		}
+		return true;
+	}
+
+	// Token: 0x060044A1 RID: 17569 RVA: 0x002AF9D0 File Offset: 0x002ADBD0
+	[PunRPC]
+	private void VolumesAndSwitchReadyRPC(PhotonMessageInfo _info = default(PhotonMessageInfo))
+	{
+		if (!SemiFunc.IsMasterClientOrSingleplayer())
+		{
+			return;
+		}
+		if (!this.switchSetupPlayerReadyList.Contains(_info.Sender))
+		{
+			this.switchSetupPlayerReadyList.Add(_info.Sender);
+			this.switchSetupPlayerReady++;
+		}
+	}
+
+	// Token: 0x04006E62 RID: 28258
+	public static ValuableDirector instance;
+
+	// Token: 0x04006E63 RID: 28259
+	private PhotonView PhotonView;
+
+	// Token: 0x04006E64 RID: 28260
+	internal ValuableDirector.ValuableDebug valuableDebug;
+
+	// Token: 0x04006E65 RID: 28261
+	internal ValuableDirector.CosmeticWorldObjectDebug cosmeticWorldObjectDebug;
+
+	// Token: 0x04006E66 RID: 28262
+	internal bool setupComplete;
+
+	// Token: 0x04006E67 RID: 28263
+	internal bool valuablesSpawned;
+
+	// Token: 0x04006E68 RID: 28264
+	private ValuableDirector.VolumeSetupState volumeSetupState;
+
+	// Token: 0x04006E69 RID: 28265
+	private const double volumeSetupFrameBudget = 0.004;
+
+	// Token: 0x04006E6A RID: 28266
+	private const double spawnFrameTime = 0.002;
+
+	// Token: 0x04006E6B RID: 28267
+	private List<Player> valuableSpawnPlayerReadyList = new List<Player>();
+
+	// Token: 0x04006E6C RID: 28268
+	internal int valuableSpawnPlayerReady;
+
+	// Token: 0x04006E6D RID: 28269
+	internal int valuableSpawnAmount;
+
+	// Token: 0x04006E6E RID: 28270
+	internal int valuableTargetAmount = -1;
+
+	// Token: 0x04006E6F RID: 28271
+	private List<Player> switchSetupPlayerReadyList = new List<Player>();
+
+	// Token: 0x04006E70 RID: 28272
+	internal int switchSetupPlayerReady;
+
+	// Token: 0x04006E71 RID: 28273
+	internal string resourcePath = "Valuables/";
+
+	// Token: 0x04006E72 RID: 28274
+	public AnimationCurve totalMaxValueCurve1;
+
+	// Token: 0x04006E73 RID: 28275
+	public AnimationCurve totalMaxValueCurve2;
+
+	// Token: 0x04006E74 RID: 28276
+	private float totalMaxValue;
+
+	// Token: 0x04006E75 RID: 28277
+	private float totalCurrentValue;
+
+	// Token: 0x04006E76 RID: 28278
+	private int totalMaxAmount = 50;
+
+	// Token: 0x04006E77 RID: 28279
+	[Space(20f)]
+	public AnimationCurve tinyMaxAmountCurve1;
+
+	// Token: 0x04006E78 RID: 28280
+	public AnimationCurve tinyMaxAmountCurve2;
+
+	// Token: 0x04006E79 RID: 28281
+	public int tinyChance;
+
+	// Token: 0x04006E7A RID: 28282
+	private int tinyMaxAmount;
+
+	// Token: 0x04006E7B RID: 28283
+	internal string tinyPath = "01 Tiny";
+
+	// Token: 0x04006E7C RID: 28284
+	private List<PrefabRef> tinyValuables = new List<PrefabRef>();
+
+	// Token: 0x04006E7D RID: 28285
+	private List<ValuableVolume> tinyVolumes = new List<ValuableVolume>();
+
+	// Token: 0x04006E7E RID: 28286
+	[Space]
+	public AnimationCurve smallMaxAmountCurve1;
+
+	// Token: 0x04006E7F RID: 28287
+	public AnimationCurve smallMaxAmountCurve2;
+
+	// Token: 0x04006E80 RID: 28288
+	public int smallChance;
+
+	// Token: 0x04006E81 RID: 28289
+	private int smallMaxAmount;
+
+	// Token: 0x04006E82 RID: 28290
+	internal string smallPath = "02 Small";
+
+	// Token: 0x04006E83 RID: 28291
+	private List<PrefabRef> smallValuables = new List<PrefabRef>();
+
+	// Token: 0x04006E84 RID: 28292
+	private List<ValuableVolume> smallVolumes = new List<ValuableVolume>();
+
+	// Token: 0x04006E85 RID: 28293
+	[Space]
+	public AnimationCurve mediumMaxAmountCurve1;
+
+	// Token: 0x04006E86 RID: 28294
+	public AnimationCurve mediumMaxAmountCurve2;
+
+	// Token: 0x04006E87 RID: 28295
+	public int mediumChance;
+
+	// Token: 0x04006E88 RID: 28296
+	private int mediumMaxAmount;
+
+	// Token: 0x04006E89 RID: 28297
+	internal string mediumPath = "03 Medium";
+
+	// Token: 0x04006E8A RID: 28298
+	private List<PrefabRef> mediumValuables = new List<PrefabRef>();
+
+	// Token: 0x04006E8B RID: 28299
+	private List<ValuableVolume> mediumVolumes = new List<ValuableVolume>();
+
+	// Token: 0x04006E8C RID: 28300
+	[Space]
+	public AnimationCurve bigMaxAmountCurve1;
+
+	// Token: 0x04006E8D RID: 28301
+	public AnimationCurve bigMaxAmountCurve2;
+
+	// Token: 0x04006E8E RID: 28302
+	public int bigChance;
+
+	// Token: 0x04006E8F RID: 28303
+	private int bigMaxAmount;
+
+	// Token: 0x04006E90 RID: 28304
+	internal string bigPath = "04 Big";
+
+	// Token: 0x04006E91 RID: 28305
+	private List<PrefabRef> bigValuables = new List<PrefabRef>();
+
+	// Token: 0x04006E92 RID: 28306
+	private List<ValuableVolume> bigVolumes = new List<ValuableVolume>();
+
+	// Token: 0x04006E93 RID: 28307
+	[Space]
+	public AnimationCurve wideMaxAmountCurve1;
+
+	// Token: 0x04006E94 RID: 28308
+	public AnimationCurve wideMaxAmountCurve2;
+
+	// Token: 0x04006E95 RID: 28309
+	public int wideChance;
+
+	// Token: 0x04006E96 RID: 28310
+	private int wideMaxAmount;
+
+	// Token: 0x04006E97 RID: 28311
+	internal string widePath = "05 Wide";
+
+	// Token: 0x04006E98 RID: 28312
+	private List<PrefabRef> wideValuables = new List<PrefabRef>();
+
+	// Token: 0x04006E99 RID: 28313
+	private List<ValuableVolume> wideVolumes = new List<ValuableVolume>();
+
+	// Token: 0x04006E9A RID: 28314
+	[Space]
+	public AnimationCurve tallMaxAmountCurve1;
+
+	// Token: 0x04006E9B RID: 28315
+	public AnimationCurve tallMaxAmountCurve2;
+
+	// Token: 0x04006E9C RID: 28316
+	public int tallChance;
+
+	// Token: 0x04006E9D RID: 28317
+	private int tallMaxAmount;
+
+	// Token: 0x04006E9E RID: 28318
+	internal string tallPath = "06 Tall";
+
+	// Token: 0x04006E9F RID: 28319
+	private List<PrefabRef> tallValuables = new List<PrefabRef>();
+
+	// Token: 0x04006EA0 RID: 28320
+	private List<ValuableVolume> tallVolumes = new List<ValuableVolume>();
+
+	// Token: 0x04006EA1 RID: 28321
+	[Space]
+	public AnimationCurve veryTallMaxAmountCurve1;
+
+	// Token: 0x04006EA2 RID: 28322
+	public AnimationCurve veryTallMaxAmountCurve2;
+
+	// Token: 0x04006EA3 RID: 28323
+	public int veryTallChance;
+
+	// Token: 0x04006EA4 RID: 28324
+	private int veryTallMaxAmount;
+
+	// Token: 0x04006EA5 RID: 28325
+	internal string veryTallPath = "07 Very Tall";
+
+	// Token: 0x04006EA6 RID: 28326
+	private List<PrefabRef> veryTallValuables = new List<PrefabRef>();
+
+	// Token: 0x04006EA7 RID: 28327
+	private List<ValuableVolume> veryTallVolumes = new List<ValuableVolume>();
+
+	// Token: 0x04006EA8 RID: 28328
+	[Space(20f)]
+	public List<ValuableObject> valuableList = new List<ValuableObject>();
+
+	// Token: 0x04006EA9 RID: 28329
+	public AnimationCurve cosmeticWorldObjectsSpawnCurve;
+
+	// Token: 0x04006EAA RID: 28330
+	public int cosmeticWorldObjectsLevelLoop;
+
+	// Token: 0x04006EAB RID: 28331
+	public int cosmeticWorldObjectsLevelLoopsMax;
+
+	// Token: 0x04006EAC RID: 28332
+	[Space]
+	public List<ValuableDirector.CosmeticWorldObjectSetup> cosmeticWorldObjectSetups;
+
+	// Token: 0x04006EAD RID: 28333
+	private List<Player> cosmeticWorldObjectSpawnPlayerReadyList = new List<Player>();
+
+	// Token: 0x04006EAE RID: 28334
+	internal int cosmeticWorldObjectSpawnPlayerReady;
+
+	// Token: 0x04006EAF RID: 28335
+	internal int cosmeticWorldObjectSpawnAmount;
+
+	// Token: 0x04006EB0 RID: 28336
+	internal int cosmeticWorldObjectTargetAmount = -1;
+
+	// Token: 0x04006EB1 RID: 28337
+	private float softLockCheckTimer;
+
+	// Token: 0x020007BF RID: 1983
+	public enum ValuableDebug
+	{
+		// Token: 0x04006EB3 RID: 28339
+		Normal,
+		// Token: 0x04006EB4 RID: 28340
+		All,
+		// Token: 0x04006EB5 RID: 28341
+		None
+	}
+
+	// Token: 0x020007C0 RID: 1984
+	public enum CosmeticWorldObjectDebug
+	{
+		// Token: 0x04006EB7 RID: 28343
+		Normal,
+		// Token: 0x04006EB8 RID: 28344
+		All,
+		// Token: 0x04006EB9 RID: 28345
+		None
+	}
+
+	// Token: 0x020007C1 RID: 1985
+	private enum VolumeSetupState
+	{
+		// Token: 0x04006EBB RID: 28347
+		Idle,
+		// Token: 0x04006EBC RID: 28348
+		Running,
+		// Token: 0x04006EBD RID: 28349
+		Ready,
+		// Token: 0x04006EBE RID: 28350
+		Cancelled
+	}
+
+	// Token: 0x020007C2 RID: 1986
+	[Serializable]
+	public class CosmeticWorldObjectSetup
+	{
+		// Token: 0x04006EBF RID: 28351
+		public PrefabRef prefab;
+
+		// Token: 0x04006EC0 RID: 28352
+		public ValuableVolume.Type volume;
+
+		// Token: 0x04006EC1 RID: 28353
+		public SemiFunc.Rarity rarity;
+
+		// Token: 0x04006EC2 RID: 28354
+		public AnimationCurve chanceCurve;
+	}
+}

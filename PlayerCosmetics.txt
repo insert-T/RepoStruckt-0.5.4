@@ -1,0 +1,1229 @@
+using System;
+using System.Collections;
+using System.Collections.Generic;
+using System.Linq;
+using Photon.Pun;
+using UnityEngine;
+
+// Token: 0x02000070 RID: 112
+public class PlayerCosmetics : MonoBehaviour
+{
+	// Token: 0x060001E7 RID: 487 RVA: 0x0000E444 File Offset: 0x0000C644
+	private void Awake()
+	{
+		this.photonView = base.GetComponent<PhotonView>();
+		this.colorsEquipped = new int[Enum.GetValues(typeof(SemiFunc.CosmeticType)).Length];
+		for (int i = 0; i < this.colorsEquipped.Length; i++)
+		{
+			this.colorsEquipped[i] = -1;
+		}
+		if (!this.firstSetupCoroutine)
+		{
+			base.StartCoroutine(this.FirstSetup());
+		}
+	}
+
+	// Token: 0x060001E8 RID: 488 RVA: 0x0000E4AD File Offset: 0x0000C6AD
+	private void OnEnable()
+	{
+		if (!this.firstSetupCoroutine)
+		{
+			base.StartCoroutine(this.FirstSetup());
+		}
+	}
+
+	// Token: 0x060001E9 RID: 489 RVA: 0x0000E4C4 File Offset: 0x0000C6C4
+	private void OnDisable()
+	{
+		this.firstSetupCoroutine = false;
+	}
+
+	// Token: 0x060001EA RID: 490 RVA: 0x0000E4D0 File Offset: 0x0000C6D0
+	private void Update()
+	{
+		if (SemiFunc.KeyDownAxel(KeyCode.R))
+		{
+			foreach (CosmeticCustomSpring _customSpring in this.cosmeticCustomSprings)
+			{
+				if (_customSpring.type == CosmeticCustomSpring.Type.FootRight)
+				{
+					_customSpring.Impulse(-20f);
+				}
+			}
+		}
+		if (this.noColorFailsafeTimer > 0f && LevelGenerator.Instance && LevelGenerator.Instance.Generated && (!this.deathHead || this.deathHead.setup))
+		{
+			this.noColorFailsafeTimer -= Time.deltaTime;
+			if (this.noColorFailsafeTimer <= 0f)
+			{
+				bool _colorSet = true;
+				foreach (int _color in this.colorsEquipped)
+				{
+					if (_color < 0 || _color >= MetaManager.instance.colors.Count)
+					{
+						_colorSet = false;
+						break;
+					}
+				}
+				if (!_colorSet)
+				{
+					Debug.LogError("PlayerCosmetics: No colors equipped after 10 seconds, equipping default colors.", base.gameObject);
+					this.SetupColorsAllLogic(0);
+				}
+			}
+		}
+		this.ConditionCustomUpdate();
+		this.PoseLogic();
+	}
+
+	// Token: 0x060001EB RID: 491 RVA: 0x0000E604 File Offset: 0x0000C804
+	private IEnumerator FirstSetup()
+	{
+		this.firstSetupCoroutine = true;
+		if (!this.firstSetup)
+		{
+			yield break;
+		}
+		while (!LevelGenerator.Instance || !LevelGenerator.Instance.Generated)
+		{
+			yield return new WaitForSeconds(0.1f);
+		}
+		while (this.deathHead && !this.deathHead.setup)
+		{
+			yield return new WaitForSeconds(0.1f);
+		}
+		PhotonView _photonView = (this.deathHead && this.deathHead.setup && this.deathHead.playerAvatar) ? this.deathHead.playerAvatar.photonView : this.photonView;
+		if ((this.playerAvatarVisuals && this.playerAvatarVisuals.isMenuAvatar) || !SemiFunc.IsMultiplayer() || _photonView.IsMine)
+		{
+			if (!this.deathHead && this.playerAvatarVisuals && this.playerAvatarVisuals.isMenuAvatar)
+			{
+				if (this.playerAvatarVisuals.playerAvatarMenu.worldAvatar)
+				{
+					this.SetupColorsAllLogic(0);
+				}
+				else if (!this.playerAvatarVisuals.playerAvatarMenu.iconMakerAvatar)
+				{
+					while (!MetaManager.instance.saveReady)
+					{
+						yield return new WaitForSeconds(0.1f);
+					}
+					this.SetupCosmetics(false, false, null);
+					this.SetupColors(false, null);
+				}
+			}
+			else
+			{
+				if (this.deathHead)
+				{
+					if (!this.deathHead.playerAvatar)
+					{
+						goto IL_226;
+					}
+				}
+				while (!MetaManager.instance.saveReady)
+				{
+					yield return new WaitForSeconds(0.1f);
+				}
+				this.SetupCosmetics(true, false, null);
+				this.SetupColors(true, null);
+			}
+		}
+		IL_226:
+		this.firstSetup = false;
+		this.firstSetupCoroutine = false;
+		yield break;
+	}
+
+	// Token: 0x060001EC RID: 492 RVA: 0x0000E614 File Offset: 0x0000C814
+	private GameObject InstantiateCosmetic(CosmeticAsset _cosmeticAsset)
+	{
+		if (!_cosmeticAsset || !_cosmeticAsset.prefab.IsValid())
+		{
+			return null;
+		}
+		PlayerCosmetics.CosmeticParent _parent = this.cosmeticParents.Find((PlayerCosmetics.CosmeticParent x) => x.cosmeticType == _cosmeticAsset.type);
+		if (_parent == null)
+		{
+			return null;
+		}
+		GameObject _cosmeticInstance = Object.Instantiate<GameObject>(_cosmeticAsset.prefab.Prefab, _parent.parent);
+		Cosmetic _cosmeticComponent = _cosmeticInstance.GetComponent<Cosmetic>();
+		_cosmeticComponent.cosmeticAsset = _cosmeticAsset;
+		_cosmeticComponent.cosmeticTypeAsset = MetaManager.instance.cosmeticTypeAssets[(int)_cosmeticAsset.type];
+		_cosmeticComponent.cosmeticParent = _parent;
+		_cosmeticComponent.playerCosmetics = this;
+		_cosmeticComponent.type = _cosmeticAsset.type;
+		_cosmeticComponent.rarity = _cosmeticAsset.rarity;
+		if (_parent.resetTransform)
+		{
+			_cosmeticInstance.transform.localPosition = Vector3.zero;
+			_cosmeticInstance.transform.localRotation = Quaternion.identity;
+			_cosmeticInstance.transform.localScale = Vector3.one;
+		}
+		if (this.playerAvatarVisuals && this.playerAvatarVisuals.isMenuAvatar && this.playerAvatarVisuals.playerAvatarMenu.iconMakerAvatar)
+		{
+			_cosmeticComponent.iconCreationAvatar = true;
+		}
+		_cosmeticComponent.Setup();
+		return _cosmeticInstance;
+	}
+
+	// Token: 0x060001ED RID: 493 RVA: 0x0000E760 File Offset: 0x0000C960
+	private void PlayerMaterialSetup()
+	{
+		this.playerMaterials.Clear();
+		if (this.playerAvatarVisuals)
+		{
+			this.playerMaterials.AddRange(this.playerAvatarVisuals.GetComponentsInChildren<PlayerMaterial>(true));
+		}
+		if (this.deathHead)
+		{
+			this.playerMaterials.AddRange(this.deathHead.GetComponentsInChildren<PlayerMaterial>(true));
+		}
+		foreach (PlayerMaterial playerMaterial in this.playerMaterials)
+		{
+			playerMaterial.Setup();
+		}
+	}
+
+	// Token: 0x060001EE RID: 494 RVA: 0x0000E804 File Offset: 0x0000CA04
+	private void SetupDeathHeadColors()
+	{
+		if (this.deathHead)
+		{
+			this.deathHead.UpdateParticleColors();
+		}
+	}
+
+	// Token: 0x060001EF RID: 495 RVA: 0x0000E820 File Offset: 0x0000CA20
+	private void ConditionsSetup()
+	{
+		this.hideConditionComponents.Clear();
+		this.offsetConditionComponents.Clear();
+		this.switchConditionComponents.Clear();
+		this.blockedComponents.Clear();
+		if (this.playerAvatarVisuals)
+		{
+			this.hideConditionComponents.AddRange(this.playerAvatarVisuals.GetComponentsInChildren<CosmeticHideCondition>(true));
+			this.offsetConditionComponents.AddRange(this.playerAvatarVisuals.GetComponentsInChildren<CosmeticOffsetCondition>(true));
+			this.switchConditionComponents.AddRange(this.playerAvatarVisuals.GetComponentsInChildren<CosmeticSwitchCondition>(true));
+			this.blockedComponents.AddRange(this.playerAvatarVisuals.GetComponentsInChildren<CosmeticBlocked>(true));
+		}
+		if (this.deathHead)
+		{
+			this.hideConditionComponents.AddRange(this.deathHead.GetComponentsInChildren<CosmeticHideCondition>(true));
+			this.offsetConditionComponents.AddRange(this.deathHead.GetComponentsInChildren<CosmeticOffsetCondition>(true));
+			this.switchConditionComponents.AddRange(this.deathHead.GetComponentsInChildren<CosmeticSwitchCondition>(true));
+			this.blockedComponents.AddRange(this.deathHead.GetComponentsInChildren<CosmeticBlocked>(true));
+		}
+		this.ConditionUpdateAll();
+	}
+
+	// Token: 0x060001F0 RID: 496 RVA: 0x0000E934 File Offset: 0x0000CB34
+	private void ConditionUpdateAll()
+	{
+		foreach (CosmeticHideCondition _hideCondition in this.hideConditionComponents)
+		{
+			bool _hidden = false;
+			using (List<SemiFunc.CosmeticType>.Enumerator enumerator2 = _hideCondition.cosmeticTypeList.GetEnumerator())
+			{
+				while (enumerator2.MoveNext())
+				{
+					SemiFunc.CosmeticType _cosmeticType = enumerator2.Current;
+					if (this.cosmeticEquipped.Find((Cosmetic x) => x.type == _cosmeticType) != null)
+					{
+						_hidden = true;
+						break;
+					}
+				}
+			}
+			if (!_hidden)
+			{
+				using (List<CosmeticCustomCondition.Type>.Enumerator enumerator3 = _hideCondition.customList.GetEnumerator())
+				{
+					while (enumerator3.MoveNext())
+					{
+						CosmeticCustomCondition.Type _custom = enumerator3.Current;
+						if (this.conditionsCustom.Find((PlayerCosmetics.HideConditionCustom x) => x.type == _custom) != null)
+						{
+							_hidden = true;
+							break;
+						}
+					}
+				}
+			}
+			if (!_hidden)
+			{
+				using (List<PlayerAvatarVisuals.Pose>.Enumerator enumerator4 = _hideCondition.playerPosesList.GetEnumerator())
+				{
+					while (enumerator4.MoveNext())
+					{
+						if (enumerator4.Current == this.cosmeticPoseCurrent)
+						{
+							_hidden = true;
+							break;
+						}
+					}
+				}
+			}
+			if (!_hidden)
+			{
+				using (List<CosmeticAsset>.Enumerator enumerator5 = _hideCondition.cosmeticList.GetEnumerator())
+				{
+					while (enumerator5.MoveNext())
+					{
+						CosmeticAsset _cosmetic = enumerator5.Current;
+						if (this.cosmeticEquipped.Find((Cosmetic x) => x.cosmeticAsset == _cosmetic))
+						{
+							_hidden = true;
+							break;
+						}
+					}
+				}
+			}
+			_hideCondition.Setup(_hidden);
+			if (this.playerAvatarVisuals && this.playerAvatarVisuals.isMenuAvatar && this.playerAvatarVisuals.playerAvatarMenu.iconMakerAvatar)
+			{
+				_hideCondition.AnimateInstant();
+			}
+		}
+		foreach (CosmeticOffsetCondition _offsetCondition in this.offsetConditionComponents)
+		{
+			_offsetCondition.offsetCurrent = null;
+			foreach (CosmeticOffsetCondition.Offset _offset in _offsetCondition.offsets)
+			{
+				using (List<SemiFunc.CosmeticType>.Enumerator enumerator2 = _offset.cosmeticTypes.GetEnumerator())
+				{
+					while (enumerator2.MoveNext())
+					{
+						SemiFunc.CosmeticType _type = enumerator2.Current;
+						if (this.cosmeticEquipped.Find((Cosmetic x) => x.type == _type) != null)
+						{
+							_offsetCondition.offsetCurrent = _offset;
+							break;
+						}
+					}
+				}
+				if (_offsetCondition.offsetCurrent == null)
+				{
+					using (List<CosmeticCustomCondition.Type>.Enumerator enumerator3 = _offset.customTypes.GetEnumerator())
+					{
+						while (enumerator3.MoveNext())
+						{
+							CosmeticCustomCondition.Type _custom = enumerator3.Current;
+							if (this.conditionsCustom.Find((PlayerCosmetics.HideConditionCustom x) => x.type == _custom) != null)
+							{
+								_offsetCondition.offsetCurrent = _offset;
+								break;
+							}
+						}
+					}
+				}
+				if (_offsetCondition.offsetCurrent == null)
+				{
+					using (List<PlayerAvatarVisuals.Pose>.Enumerator enumerator4 = _offset.playerPoses.GetEnumerator())
+					{
+						while (enumerator4.MoveNext())
+						{
+							if (enumerator4.Current == this.cosmeticPoseCurrent)
+							{
+								_offsetCondition.offsetCurrent = _offset;
+								break;
+							}
+						}
+					}
+				}
+				if (_offsetCondition.offsetCurrent == null)
+				{
+					using (List<CosmeticAsset>.Enumerator enumerator5 = _offset.cosmetics.GetEnumerator())
+					{
+						while (enumerator5.MoveNext())
+						{
+							CosmeticAsset _cosmetic = enumerator5.Current;
+							if (this.cosmeticEquipped.Find((Cosmetic x) => x.cosmeticAsset == _cosmetic))
+							{
+								_offsetCondition.offsetCurrent = _offset;
+								break;
+							}
+						}
+					}
+				}
+			}
+			if (this.playerAvatarVisuals && this.playerAvatarVisuals.isMenuAvatar && this.playerAvatarVisuals.playerAvatarMenu.iconMakerAvatar)
+			{
+				_offsetCondition.NewOffset();
+				_offsetCondition.AnimateInstant();
+			}
+		}
+		foreach (CosmeticSwitchCondition cosmeticSwitchCondition in this.switchConditionComponents)
+		{
+			foreach (CosmeticSwitchCondition.Setup _setup in cosmeticSwitchCondition.setups)
+			{
+				bool _active = false;
+				using (List<SemiFunc.CosmeticType>.Enumerator enumerator2 = _setup.cosmeticTypes.GetEnumerator())
+				{
+					while (enumerator2.MoveNext())
+					{
+						SemiFunc.CosmeticType _type = enumerator2.Current;
+						if (this.cosmeticEquipped.Find((Cosmetic x) => x.type == _type) != null)
+						{
+							_active = true;
+							break;
+						}
+					}
+				}
+				if (!_active)
+				{
+					using (List<CosmeticCustomCondition.Type>.Enumerator enumerator3 = _setup.customTypes.GetEnumerator())
+					{
+						while (enumerator3.MoveNext())
+						{
+							CosmeticCustomCondition.Type _custom = enumerator3.Current;
+							if (this.conditionsCustom.Find((PlayerCosmetics.HideConditionCustom x) => x.type == _custom) != null)
+							{
+								_active = true;
+								break;
+							}
+						}
+					}
+				}
+				if (!_active)
+				{
+					using (List<PlayerAvatarVisuals.Pose>.Enumerator enumerator4 = _setup.playerPoses.GetEnumerator())
+					{
+						while (enumerator4.MoveNext())
+						{
+							if (enumerator4.Current == this.cosmeticPoseCurrent)
+							{
+								_active = true;
+								break;
+							}
+						}
+					}
+				}
+				if (!_active)
+				{
+					using (List<CosmeticAsset>.Enumerator enumerator5 = _setup.cosmetics.GetEnumerator())
+					{
+						while (enumerator5.MoveNext())
+						{
+							CosmeticAsset _cosmetic = enumerator5.Current;
+							if (this.cosmeticEquipped.Find((Cosmetic x) => x.cosmeticAsset == _cosmetic))
+							{
+								_active = true;
+								break;
+							}
+						}
+					}
+				}
+				_setup.SetActive(_active);
+			}
+		}
+	}
+
+	// Token: 0x060001F1 RID: 497 RVA: 0x0000F0D0 File Offset: 0x0000D2D0
+	public void ConditionCustomSet(CosmeticCustomCondition.Type _type, float _time = 0.1f)
+	{
+		PlayerCosmetics.HideConditionCustom _condition = this.conditionsCustom.Find((PlayerCosmetics.HideConditionCustom x) => x.type == _type);
+		if (_condition == null)
+		{
+			_condition = new PlayerCosmetics.HideConditionCustom();
+			_condition.type = _type;
+			this.conditionsCustom.Add(_condition);
+			this.ConditionUpdateAll();
+		}
+		_condition.timer = _time;
+	}
+
+	// Token: 0x060001F2 RID: 498 RVA: 0x0000F130 File Offset: 0x0000D330
+	public bool ConditionCustomCheck(CosmeticCustomCondition.Type _type)
+	{
+		return this.conditionsCustom.Contains(this.conditionsCustom.Find((PlayerCosmetics.HideConditionCustom x) => x.type == _type));
+	}
+
+	// Token: 0x060001F3 RID: 499 RVA: 0x0000F16C File Offset: 0x0000D36C
+	private void ConditionCustomUpdate()
+	{
+		if (this.playerAvatarVisuals && this.playerAvatarVisuals.isMenuAvatar && this.playerAvatarVisuals.playerAvatarMenu && this.playerAvatarVisuals.playerAvatarMenu.iconMakerAvatar)
+		{
+			return;
+		}
+		for (int i = this.conditionsCustom.Count - 1; i >= 0; i--)
+		{
+			PlayerCosmetics.HideConditionCustom hideConditionCustom = this.conditionsCustom[i];
+			hideConditionCustom.timer -= Time.deltaTime;
+			if (hideConditionCustom.timer <= 0f)
+			{
+				this.conditionsCustom.RemoveAt(i);
+				this.ConditionUpdateAll();
+			}
+		}
+	}
+
+	// Token: 0x060001F4 RID: 500 RVA: 0x0000F20C File Offset: 0x0000D40C
+	private void CosmeticSpringSetup()
+	{
+		this.cosmeticSprings.Clear();
+		this.cosmeticCustomSprings.Clear();
+		if (this.playerAvatarVisuals)
+		{
+			foreach (CosmeticSprings _cosmeticSpring in this.playerAvatarVisuals.GetComponentsInChildren<CosmeticSprings>(true))
+			{
+				this.cosmeticSprings.Add(_cosmeticSpring);
+				_cosmeticSpring.playerCosmetics = this;
+			}
+			foreach (CosmeticCustomSpring _cosmeticCustomSpring in this.playerAvatarVisuals.GetComponentsInChildren<CosmeticCustomSpring>(true))
+			{
+				this.cosmeticCustomSprings.Add(_cosmeticCustomSpring);
+				_cosmeticCustomSpring.playerCosmetics = this;
+			}
+		}
+		if (this.deathHead)
+		{
+			foreach (CosmeticSprings _cosmeticSpring2 in this.deathHead.GetComponentsInChildren<CosmeticSprings>(true))
+			{
+				this.cosmeticSprings.Add(_cosmeticSpring2);
+				_cosmeticSpring2.playerCosmetics = this;
+			}
+			foreach (CosmeticCustomSpring _cosmeticCustomSpring2 in this.deathHead.GetComponentsInChildren<CosmeticCustomSpring>(true))
+			{
+				this.cosmeticCustomSprings.Add(_cosmeticCustomSpring2);
+				_cosmeticCustomSpring2.playerCosmetics = this;
+			}
+		}
+	}
+
+	// Token: 0x060001F5 RID: 501 RVA: 0x0000F31C File Offset: 0x0000D51C
+	public void CosmeticSpringJump()
+	{
+		foreach (CosmeticSprings cosmeticSprings in this.cosmeticSprings)
+		{
+			cosmeticSprings.JumpImpulse();
+		}
+	}
+
+	// Token: 0x060001F6 RID: 502 RVA: 0x0000F36C File Offset: 0x0000D56C
+	public void CosmeticSpringLand()
+	{
+		foreach (CosmeticSprings cosmeticSprings in this.cosmeticSprings)
+		{
+			cosmeticSprings.LandImpulse();
+		}
+	}
+
+	// Token: 0x060001F7 RID: 503 RVA: 0x0000F3BC File Offset: 0x0000D5BC
+	public void CosmeticSpringStandToCrouch()
+	{
+		foreach (CosmeticSprings cosmeticSprings in this.cosmeticSprings)
+		{
+			cosmeticSprings.StandToCrouch();
+		}
+	}
+
+	// Token: 0x060001F8 RID: 504 RVA: 0x0000F40C File Offset: 0x0000D60C
+	public void CosmeticSpringCrouchToStand()
+	{
+		foreach (CosmeticSprings cosmeticSprings in this.cosmeticSprings)
+		{
+			cosmeticSprings.CrouchToStand();
+		}
+	}
+
+	// Token: 0x060001F9 RID: 505 RVA: 0x0000F45C File Offset: 0x0000D65C
+	public void CosmeticSpringCrouchToCrawl()
+	{
+		foreach (CosmeticSprings cosmeticSprings in this.cosmeticSprings)
+		{
+			cosmeticSprings.CrouchToCrawl();
+		}
+	}
+
+	// Token: 0x060001FA RID: 506 RVA: 0x0000F4AC File Offset: 0x0000D6AC
+	public void CosmeticSpringCrawlToCrouch()
+	{
+		foreach (CosmeticSprings cosmeticSprings in this.cosmeticSprings)
+		{
+			cosmeticSprings.CrawlToCrouch();
+		}
+	}
+
+	// Token: 0x060001FB RID: 507 RVA: 0x0000F4FC File Offset: 0x0000D6FC
+	public void TumbleStart()
+	{
+		foreach (CosmeticSprings cosmeticSprings in this.cosmeticSprings)
+		{
+			cosmeticSprings.TumbleStart();
+		}
+	}
+
+	// Token: 0x060001FC RID: 508 RVA: 0x0000F54C File Offset: 0x0000D74C
+	public void TumbleStop()
+	{
+		foreach (CosmeticSprings cosmeticSprings in this.cosmeticSprings)
+		{
+			cosmeticSprings.TumbleStop();
+		}
+	}
+
+	// Token: 0x060001FD RID: 509 RVA: 0x0000F59C File Offset: 0x0000D79C
+	public void CosmeticSpringFootRightUp()
+	{
+		foreach (CosmeticSprings _cosmeticSpring in this.cosmeticSprings)
+		{
+			if (_cosmeticSpring.cosmetic.type == SemiFunc.CosmeticType.LegRight || _cosmeticSpring.cosmetic.type == SemiFunc.CosmeticType.LegRightMesh || _cosmeticSpring.cosmetic.type == SemiFunc.CosmeticType.FootRight)
+			{
+				_cosmeticSpring.Impulse(2f);
+			}
+		}
+		foreach (CosmeticCustomSpring _customSpring in this.cosmeticCustomSprings)
+		{
+			if (_customSpring.type == CosmeticCustomSpring.Type.FootRight)
+			{
+				_customSpring.Impulse(-30f);
+			}
+		}
+	}
+
+	// Token: 0x060001FE RID: 510 RVA: 0x0000F670 File Offset: 0x0000D870
+	public void CosmeticSpringFootRightDown()
+	{
+		foreach (CosmeticSprings _cosmeticSpring in this.cosmeticSprings)
+		{
+			if (_cosmeticSpring.cosmetic.type == SemiFunc.CosmeticType.LegRight || _cosmeticSpring.cosmetic.type == SemiFunc.CosmeticType.LegRightMesh || _cosmeticSpring.cosmetic.type == SemiFunc.CosmeticType.FootRight)
+			{
+				_cosmeticSpring.Impulse(-2f);
+			}
+		}
+		foreach (CosmeticCustomSpring _customSpring in this.cosmeticCustomSprings)
+		{
+			if (_customSpring.type == CosmeticCustomSpring.Type.FootRight)
+			{
+				_customSpring.Impulse(30f);
+			}
+		}
+	}
+
+	// Token: 0x060001FF RID: 511 RVA: 0x0000F744 File Offset: 0x0000D944
+	public void CosmeticSpringFootLeftUp()
+	{
+		foreach (CosmeticSprings _cosmeticSpring in this.cosmeticSprings)
+		{
+			if (_cosmeticSpring.cosmetic.type == SemiFunc.CosmeticType.LegLeft || _cosmeticSpring.cosmetic.type == SemiFunc.CosmeticType.LegLeftMesh || _cosmeticSpring.cosmetic.type == SemiFunc.CosmeticType.FootLeft)
+			{
+				_cosmeticSpring.Impulse(2f);
+			}
+		}
+		foreach (CosmeticCustomSpring _customSpring in this.cosmeticCustomSprings)
+		{
+			if (_customSpring.type == CosmeticCustomSpring.Type.FootLeft)
+			{
+				_customSpring.Impulse(-30f);
+			}
+		}
+	}
+
+	// Token: 0x06000200 RID: 512 RVA: 0x0000F818 File Offset: 0x0000DA18
+	public void CosmeticSpringFootLeftDown()
+	{
+		foreach (CosmeticSprings _cosmeticSpring in this.cosmeticSprings)
+		{
+			if (_cosmeticSpring.cosmetic.type == SemiFunc.CosmeticType.LegLeft || _cosmeticSpring.cosmetic.type == SemiFunc.CosmeticType.LegLeftMesh || _cosmeticSpring.cosmetic.type == SemiFunc.CosmeticType.FootLeft)
+			{
+				_cosmeticSpring.Impulse(-2f);
+			}
+		}
+		foreach (CosmeticCustomSpring _customSpring in this.cosmeticCustomSprings)
+		{
+			if (_customSpring.type == CosmeticCustomSpring.Type.FootLeft)
+			{
+				_customSpring.Impulse(30f);
+			}
+		}
+	}
+
+	// Token: 0x06000201 RID: 513 RVA: 0x0000F8EC File Offset: 0x0000DAEC
+	public void CosmeticSpringFootRightUpSlow()
+	{
+		foreach (CosmeticSprings _cosmeticSpring in this.cosmeticSprings)
+		{
+			if (_cosmeticSpring.cosmetic.type == SemiFunc.CosmeticType.LegRight || _cosmeticSpring.cosmetic.type == SemiFunc.CosmeticType.LegRightMesh || _cosmeticSpring.cosmetic.type == SemiFunc.CosmeticType.FootRight)
+			{
+				_cosmeticSpring.Impulse(1f);
+			}
+		}
+		foreach (CosmeticCustomSpring _customSpring in this.cosmeticCustomSprings)
+		{
+			if (_customSpring.type == CosmeticCustomSpring.Type.FootRight)
+			{
+				_customSpring.Impulse(30f);
+			}
+		}
+	}
+
+	// Token: 0x06000202 RID: 514 RVA: 0x0000F9C0 File Offset: 0x0000DBC0
+	public void CosmeticSpringFootRightDownSlow()
+	{
+		foreach (CosmeticSprings _cosmeticSpring in this.cosmeticSprings)
+		{
+			if (_cosmeticSpring.cosmetic.type == SemiFunc.CosmeticType.LegRight || _cosmeticSpring.cosmetic.type == SemiFunc.CosmeticType.LegRightMesh || _cosmeticSpring.cosmetic.type == SemiFunc.CosmeticType.FootRight)
+			{
+				_cosmeticSpring.Impulse(-1f);
+			}
+		}
+		foreach (CosmeticCustomSpring _customSpring in this.cosmeticCustomSprings)
+		{
+			if (_customSpring.type == CosmeticCustomSpring.Type.FootRight)
+			{
+				_customSpring.Impulse(-30f);
+			}
+		}
+	}
+
+	// Token: 0x06000203 RID: 515 RVA: 0x0000FA94 File Offset: 0x0000DC94
+	public void CosmeticSpringFootLeftUpSlow()
+	{
+		foreach (CosmeticSprings _cosmeticSpring in this.cosmeticSprings)
+		{
+			if (_cosmeticSpring.cosmetic.type == SemiFunc.CosmeticType.LegLeft || _cosmeticSpring.cosmetic.type == SemiFunc.CosmeticType.LegLeftMesh || _cosmeticSpring.cosmetic.type == SemiFunc.CosmeticType.FootLeft)
+			{
+				_cosmeticSpring.Impulse(1f);
+			}
+		}
+		foreach (CosmeticCustomSpring _customSpring in this.cosmeticCustomSprings)
+		{
+			if (_customSpring.type == CosmeticCustomSpring.Type.FootLeft)
+			{
+				_customSpring.Impulse(-30f);
+			}
+		}
+	}
+
+	// Token: 0x06000204 RID: 516 RVA: 0x0000FB68 File Offset: 0x0000DD68
+	public void CosmeticSpringFootLeftDownSlow()
+	{
+		foreach (CosmeticSprings _cosmeticSpring in this.cosmeticSprings)
+		{
+			if (_cosmeticSpring.cosmetic.type == SemiFunc.CosmeticType.LegLeft || _cosmeticSpring.cosmetic.type == SemiFunc.CosmeticType.LegLeftMesh || _cosmeticSpring.cosmetic.type == SemiFunc.CosmeticType.FootLeft)
+			{
+				_cosmeticSpring.Impulse(-1f);
+			}
+		}
+		foreach (CosmeticCustomSpring _customSpring in this.cosmeticCustomSprings)
+		{
+			if (_customSpring.type == CosmeticCustomSpring.Type.FootLeft)
+			{
+				_customSpring.Impulse(30f);
+			}
+		}
+	}
+
+	// Token: 0x06000205 RID: 517 RVA: 0x0000FC3C File Offset: 0x0000DE3C
+	private void PoseLogic()
+	{
+		if (!this.playerAvatarVisuals)
+		{
+			return;
+		}
+		if (this.cosmeticPoseCurrent != this.playerAvatarVisuals.currentPose)
+		{
+			this.cosmeticPoseCurrent = this.playerAvatarVisuals.currentPose;
+			this.ConditionUpdateAll();
+		}
+	}
+
+	// Token: 0x06000206 RID: 518 RVA: 0x0000FC78 File Offset: 0x0000DE78
+	public void SetupCosmetics(bool _synced, bool _forced, List<int> _cosmetics = null)
+	{
+		PhotonView _photonView = (this.deathHead && this.deathHead.setup && this.deathHead.playerAvatar) ? this.deathHead.playerAvatar.photonView : this.photonView;
+		if (_synced && SemiFunc.IsMultiplayer() && !_photonView.IsMine)
+		{
+			return;
+		}
+		List<int> _cosmeticEquipped = _cosmetics ?? MetaManager.instance.cosmeticEquipped;
+		if (SemiFunc.IsMultiplayer() && _synced)
+		{
+			PhotonNetwork.RemoveBufferedRPCs(this.photonView.ViewID, "SetupCosmeticsRPC", null);
+			this.photonView.RPC("SetupCosmeticsRPC", RpcTarget.AllBuffered, new object[]
+			{
+				_cosmeticEquipped.ToArray(),
+				_forced
+			});
+			return;
+		}
+		this.SetupCosmeticsLogic(_cosmeticEquipped.ToArray(), _forced);
+	}
+
+	// Token: 0x06000207 RID: 519 RVA: 0x0000FD44 File Offset: 0x0000DF44
+	internal void SetupCosmeticsLogic(int[] _cosmeticEquipped, bool _forced)
+	{
+		if (!_forced)
+		{
+			this.cosmeticEquippedRaw = _cosmeticEquipped.ToList<int>();
+		}
+		if (this.previewCosmetics && this.playerAvatarVisuals && this.playerAvatarVisuals.isMenuAvatar && MetaManager.instance.cosmeticPreviewEnabled)
+		{
+			_cosmeticEquipped = MetaManager.instance.cosmeticEquippedPreview.ToArray();
+		}
+		HashSet<SemiFunc.CosmeticType> _newTypes = new HashSet<SemiFunc.CosmeticType>();
+		foreach (int _cosmetic in _cosmeticEquipped)
+		{
+			if (_cosmetic >= 0 && _cosmetic < MetaManager.instance.cosmeticAssets.Count)
+			{
+				CosmeticAsset _cosmeticAsset2 = MetaManager.instance.cosmeticAssets[_cosmetic];
+				if (_cosmeticAsset2)
+				{
+					_newTypes.Add(_cosmeticAsset2.type);
+				}
+			}
+		}
+		if (_forced)
+		{
+			using (List<Cosmetic>.Enumerator enumerator = this.cosmeticEquipped.ToList<Cosmetic>().GetEnumerator())
+			{
+				while (enumerator.MoveNext())
+				{
+					Cosmetic _cosmetic2 = enumerator.Current;
+					int _equippedIndex = this.cosmeticEquipped.IndexOf(_cosmetic2);
+					_cosmetic2.Remove(_newTypes.Contains(_cosmetic2.type));
+					this.cosmeticEquipped.RemoveAt(_equippedIndex);
+				}
+				goto IL_1A4;
+			}
+		}
+		foreach (Cosmetic _cosmetic3 in this.cosmeticEquipped.ToList<Cosmetic>())
+		{
+			int _assetIndex = MetaManager.instance.cosmeticAssets.IndexOf(_cosmetic3.cosmeticAsset);
+			if (!_cosmeticEquipped.Contains(_assetIndex))
+			{
+				int _equippedIndex2 = this.cosmeticEquipped.IndexOf(_cosmetic3);
+				_cosmetic3.Remove(_newTypes.Contains(_cosmetic3.type));
+				this.cosmeticEquipped.RemoveAt(_equippedIndex2);
+			}
+		}
+		IL_1A4:
+		List<Cosmetic> _newEquipped = new List<Cosmetic>();
+		HashSet<SemiFunc.CosmeticType> _seenTypes = new HashSet<SemiFunc.CosmeticType>();
+		if ((this.playerAvatarVisuals && this.playerAvatarVisuals.isMenuAvatar && (this.previewCosmetics || this.playerAvatarVisuals.playerAvatarMenu.worldAvatar)) || !GameplayManager.instance || GameplayManager.instance.cosmetics)
+		{
+			int[] array = _cosmeticEquipped;
+			for (int j = 0; j < array.Length; j++)
+			{
+				int _cosmetic4 = array[j];
+				if (_cosmetic4 >= 0 && _cosmetic4 < MetaManager.instance.cosmeticAssets.Count)
+				{
+					CosmeticAsset _cosmeticAsset = MetaManager.instance.cosmeticAssets[_cosmetic4];
+					Cosmetic _existing = this.cosmeticEquipped.FirstOrDefault((Cosmetic c) => c.cosmeticAsset == _cosmeticAsset);
+					if (!_cosmeticAsset || _seenTypes.Contains(_cosmeticAsset.type))
+					{
+						if (_existing)
+						{
+							int _equippedIndex3 = this.cosmeticEquipped.IndexOf(_existing);
+							_existing.Remove(_newTypes.Contains(_existing.type));
+							this.cosmeticEquipped.RemoveAt(_equippedIndex3);
+						}
+					}
+					else
+					{
+						CosmeticTypeAsset _cosmeticTypeAsset = MetaManager.instance.cosmeticTypeAssets[(int)_cosmeticAsset.type];
+						if (!_cosmeticTypeAsset || !_cosmeticTypeAsset.canEquipMultiple)
+						{
+							_seenTypes.Add(_cosmeticAsset.type);
+						}
+						if (_existing)
+						{
+							if (!_newEquipped.Contains(_existing))
+							{
+								_newEquipped.Add(_existing);
+							}
+						}
+						else
+						{
+							GameObject _cosmeticInstance = this.InstantiateCosmetic(_cosmeticAsset);
+							if (_cosmeticInstance)
+							{
+								Cosmetic _cosmeticComponent = _cosmeticInstance.GetComponent<Cosmetic>();
+								if (_cosmeticComponent)
+								{
+									_newEquipped.Add(_cosmeticComponent);
+								}
+							}
+						}
+					}
+				}
+			}
+		}
+		this.cosmeticEquipped = _newEquipped;
+		for (int i = 0; i < this.cosmeticEquipped.Count; i++)
+		{
+			this.cosmeticEquipped[i].transform.SetSiblingIndex(i);
+		}
+		if (this.playerAvatarVisuals)
+		{
+			if (this.playerAvatarVisuals.playerAvatar && this.playerAvatarVisuals.playerAvatar.isLocal)
+			{
+				this.playerAvatarVisuals.ApplyLocalVisibilityBody();
+			}
+			else
+			{
+				LayerMask targetLayer = LayerMask.NameToLayer("PlayerVisuals");
+				foreach (PlayerMaterial r in this.playerAvatarVisuals.animBotRoot.GetComponentsInChildren<PlayerMaterial>(true))
+				{
+					if (r)
+					{
+						r.gameObject.layer = targetLayer;
+					}
+				}
+			}
+		}
+		this.PlayerMaterialSetup();
+		this.ConditionsSetup();
+		this.CosmeticSpringSetup();
+		if (this.playerCrown)
+		{
+			this.playerCrown.UpdateTarget();
+		}
+	}
+
+	// Token: 0x06000208 RID: 520 RVA: 0x000101D8 File Offset: 0x0000E3D8
+	internal void ToggleCosmeticsLocal()
+	{
+		List<int> _newCosmetics = new List<int>();
+		if (GameplayManager.instance.cosmetics)
+		{
+			_newCosmetics = this.cosmeticEquippedRaw;
+		}
+		this.SetupCosmeticsLogic(_newCosmetics.ToArray(), true);
+		this.SetupColorsLogic(this.colorsEquipped);
+	}
+
+	// Token: 0x06000209 RID: 521 RVA: 0x00010218 File Offset: 0x0000E418
+	public void SetupColors(bool _synced, int[] _colors = null)
+	{
+		PhotonView _photonView = (this.deathHead && this.deathHead.setup && this.deathHead.playerAvatar) ? this.deathHead.playerAvatar.photonView : this.photonView;
+		if (_synced && SemiFunc.IsMultiplayer() && !_photonView.IsMine)
+		{
+			return;
+		}
+		int[] _colorsEquipped;
+		if (_colors != null)
+		{
+			_colorsEquipped = _colors;
+		}
+		else if (!MetaManager.instance.colorsPreviewEnabled || !this.previewColors || _synced)
+		{
+			_colorsEquipped = MetaManager.instance.colorsEquipped;
+		}
+		else
+		{
+			_colorsEquipped = MetaManager.instance.colorsEquippedPreview;
+		}
+		int _sameColor = -1;
+		foreach (int _color in _colorsEquipped)
+		{
+			if (_sameColor == -1)
+			{
+				_sameColor = _color;
+			}
+			else if (_sameColor != _color)
+			{
+				_sameColor = -1;
+				break;
+			}
+		}
+		if (_sameColor != -1)
+		{
+			if (SemiFunc.IsMultiplayer() && _synced)
+			{
+				PhotonNetwork.RemoveBufferedRPCs(this.photonView.ViewID, "SetupColorsAllRPC", null);
+				PhotonNetwork.RemoveBufferedRPCs(this.photonView.ViewID, "SetupColorsRPC", null);
+				this.photonView.RPC("SetupColorsAllRPC", RpcTarget.AllBuffered, new object[]
+				{
+					_sameColor
+				});
+				return;
+			}
+			this.SetupColorsAllLogic(_sameColor);
+			return;
+		}
+		else
+		{
+			if (SemiFunc.IsMultiplayer() && _synced)
+			{
+				PhotonNetwork.RemoveBufferedRPCs(this.photonView.ViewID, "SetupColorsAllRPC", null);
+				PhotonNetwork.RemoveBufferedRPCs(this.photonView.ViewID, "SetupColorsRPC", null);
+				this.photonView.RPC("SetupColorsRPC", RpcTarget.AllBuffered, new object[]
+				{
+					_colorsEquipped.ToArray<int>()
+				});
+				return;
+			}
+			this.SetupColorsLogic(_colorsEquipped.ToArray<int>());
+			return;
+		}
+	}
+
+	// Token: 0x0600020A RID: 522 RVA: 0x000103B0 File Offset: 0x0000E5B0
+	internal void SetupColorsLogic(int[] _colors)
+	{
+		if (MetaManager.instance.colors == null || MetaManager.instance.colors.Count == 0)
+		{
+			return;
+		}
+		int _albedoColor = Shader.PropertyToID("_AlbedoColor");
+		int _emissionColor = Shader.PropertyToID("_EmissionColor");
+		int _fresnelColor = Shader.PropertyToID("_FresnelColor");
+		int _index;
+		int index;
+		for (_index = 0; _index < _colors.Length; _index = index + 1)
+		{
+			int _color = _colors[_index];
+			if (_index >= 0 && _index < this.colorsEquipped.Length)
+			{
+				if (_color < 0)
+				{
+					_color = 0;
+				}
+				if (_color >= MetaManager.instance.colors.Count)
+				{
+					_color = 0;
+				}
+				if (this.colorsEquipped[_index] != -1 && this.colorsEquipped[_index] != _color)
+				{
+					PlayerCosmetics.CosmeticParent _parent = this.cosmeticParents.Find((PlayerCosmetics.CosmeticParent x) => x.cosmeticType == (SemiFunc.CosmeticType)_index);
+					if (_parent != null && _parent.springImpulse)
+					{
+						_parent.springImpulse.Impulse(false, 0f, default(Vector3));
+					}
+				}
+				this.colorsEquipped[_index] = _color;
+				foreach (PlayerMaterial _playerMaterial in this.playerMaterials)
+				{
+					if (_playerMaterial.cosmeticType == (SemiFunc.CosmeticType)_index)
+					{
+						_playerMaterial.ColorSet(_albedoColor, _emissionColor, _fresnelColor, _color);
+					}
+				}
+			}
+			index = _index;
+		}
+		this.SetupDeathHeadColors();
+	}
+
+	// Token: 0x0600020B RID: 523 RVA: 0x00010550 File Offset: 0x0000E750
+	internal void SetupColorsAllLogic(int _updatedColor)
+	{
+		if (MetaManager.instance.colors == null || MetaManager.instance.colors.Count == 0)
+		{
+			return;
+		}
+		if (_updatedColor < 0)
+		{
+			_updatedColor = 0;
+		}
+		if (_updatedColor >= MetaManager.instance.colors.Count)
+		{
+			_updatedColor = 0;
+		}
+		int _albedoColor = Shader.PropertyToID("_AlbedoColor");
+		int _emissionColor = Shader.PropertyToID("_EmissionColor");
+		int _fresnelColor = Shader.PropertyToID("_FresnelColor");
+		int _i;
+		int i;
+		for (_i = 0; _i < this.colorsEquipped.Length; _i = i + 1)
+		{
+			if (this.colorsEquipped[_i] != -1 && this.colorsEquipped[_i] != _updatedColor)
+			{
+				PlayerCosmetics.CosmeticParent _parent = this.cosmeticParents.Find((PlayerCosmetics.CosmeticParent x) => x.cosmeticType == (SemiFunc.CosmeticType)_i);
+				if (_parent != null && _parent.springImpulse)
+				{
+					_parent.springImpulse.Impulse(false, 0f, default(Vector3));
+				}
+			}
+			this.colorsEquipped[_i] = _updatedColor;
+			i = _i;
+		}
+		foreach (PlayerMaterial playerMaterial in this.playerMaterials)
+		{
+			playerMaterial.ColorSet(_albedoColor, _emissionColor, _fresnelColor, _updatedColor);
+		}
+		this.SetupDeathHeadColors();
+	}
+
+	// Token: 0x0600020C RID: 524 RVA: 0x000106B4 File Offset: 0x0000E8B4
+	[PunRPC]
+	private void SetupCosmeticsRPC(int[] _cosmeticEquipped, bool _forced, PhotonMessageInfo _info = default(PhotonMessageInfo))
+	{
+		if (this.playerAvatarVisuals && this.playerAvatarVisuals.isMenuAvatar)
+		{
+			if (!SemiFunc.MasterOnlyRPC(_info))
+			{
+				return;
+			}
+		}
+		else
+		{
+			PhotonView _photonView = (this.deathHead && this.deathHead.setup && this.deathHead.playerAvatar) ? this.deathHead.playerAvatar.photonView : this.photonView;
+			if (!SemiFunc.OwnerOnlyRPC(_info, _photonView))
+			{
+				return;
+			}
+		}
+		this.SetupCosmeticsLogic(_cosmeticEquipped, _forced);
+	}
+
+	// Token: 0x0600020D RID: 525 RVA: 0x0001073C File Offset: 0x0000E93C
+	[PunRPC]
+	private void SetupColorsRPC(int[] _colors, PhotonMessageInfo _info = default(PhotonMessageInfo))
+	{
+		if (this.playerAvatarVisuals && this.playerAvatarVisuals.isMenuAvatar)
+		{
+			if (!SemiFunc.MasterOnlyRPC(_info))
+			{
+				return;
+			}
+		}
+		else
+		{
+			PhotonView _photonView = (this.deathHead && this.deathHead.setup && this.deathHead.playerAvatar) ? this.deathHead.playerAvatar.photonView : this.photonView;
+			if (!SemiFunc.OwnerOnlyRPC(_info, _photonView))
+			{
+				return;
+			}
+		}
+		this.SetupColorsLogic(_colors);
+	}
+
+	// Token: 0x0600020E RID: 526 RVA: 0x000107C4 File Offset: 0x0000E9C4
+	[PunRPC]
+	private void SetupColorsAllRPC(int _updatedColor, PhotonMessageInfo _info = default(PhotonMessageInfo))
+	{
+		if (this.playerAvatarVisuals && this.playerAvatarVisuals.isMenuAvatar)
+		{
+			if (!SemiFunc.MasterOnlyRPC(_info))
+			{
+				return;
+			}
+		}
+		else
+		{
+			PhotonView _photonView = (this.deathHead && this.deathHead.setup && this.deathHead.playerAvatar) ? this.deathHead.playerAvatar.photonView : this.photonView;
+			if (!SemiFunc.OwnerOnlyRPC(_info, _photonView))
+			{
+				return;
+			}
+		}
+		this.SetupColorsAllLogic(_updatedColor);
+	}
+
+	// Token: 0x0600020F RID: 527 RVA: 0x0000C89B File Offset: 0x0000AA9B
+	private IEnumerable<CosmeticCustomCondition.Type> GetCosmeticCustomConditionTypes()
+	{
+		return CosmeticCustomCondition.GetTypes();
+	}
+
+	// Token: 0x040003AB RID: 939
+	private PhotonView photonView;
+
+	// Token: 0x040003AC RID: 940
+	public PlayerAvatarVisuals playerAvatarVisuals;
+
+	// Token: 0x040003AD RID: 941
+	public PlayerDeathHead deathHead;
+
+	// Token: 0x040003AE RID: 942
+	public PlayerCrown playerCrown;
+
+	// Token: 0x040003AF RID: 943
+	public List<PlayerCosmetics.CosmeticParent> cosmeticParents;
+
+	// Token: 0x040003B0 RID: 944
+	public bool previewColors;
+
+	// Token: 0x040003B1 RID: 945
+	public bool previewCosmetics;
+
+	// Token: 0x040003B2 RID: 946
+	internal bool firstSetup = true;
+
+	// Token: 0x040003B3 RID: 947
+	internal bool firstSetupCoroutine;
+
+	// Token: 0x040003B4 RID: 948
+	internal List<Cosmetic> cosmeticEquipped = new List<Cosmetic>();
+
+	// Token: 0x040003B5 RID: 949
+	internal List<int> cosmeticEquippedRaw = new List<int>();
+
+	// Token: 0x040003B6 RID: 950
+	internal int[] colorsEquipped;
+
+	// Token: 0x040003B7 RID: 951
+	internal List<PlayerMaterial> playerMaterials = new List<PlayerMaterial>();
+
+	// Token: 0x040003B8 RID: 952
+	private List<CosmeticSprings> cosmeticSprings = new List<CosmeticSprings>();
+
+	// Token: 0x040003B9 RID: 953
+	private List<CosmeticCustomSpring> cosmeticCustomSprings = new List<CosmeticCustomSpring>();
+
+	// Token: 0x040003BA RID: 954
+	private PlayerAvatarVisuals.Pose cosmeticPoseCurrent;
+
+	// Token: 0x040003BB RID: 955
+	private int playerAmount;
+
+	// Token: 0x040003BC RID: 956
+	private float noColorFailsafeTimer = 10f;
+
+	// Token: 0x040003BD RID: 957
+	private List<CosmeticSwitchCondition> switchConditionComponents = new List<CosmeticSwitchCondition>();
+
+	// Token: 0x040003BE RID: 958
+	private List<CosmeticHideCondition> hideConditionComponents = new List<CosmeticHideCondition>();
+
+	// Token: 0x040003BF RID: 959
+	private List<CosmeticOffsetCondition> offsetConditionComponents = new List<CosmeticOffsetCondition>();
+
+	// Token: 0x040003C0 RID: 960
+	private List<PlayerCosmetics.HideConditionCustom> conditionsCustom = new List<PlayerCosmetics.HideConditionCustom>();
+
+	// Token: 0x040003C1 RID: 961
+	internal List<CosmeticBlocked> blockedComponents = new List<CosmeticBlocked>();
+
+	// Token: 0x02000071 RID: 113
+	[Serializable]
+	public class HideConditionCustom
+	{
+		// Token: 0x040003C2 RID: 962
+		public CosmeticCustomCondition.Type type;
+
+		// Token: 0x040003C3 RID: 963
+		internal float timer;
+	}
+
+	// Token: 0x02000072 RID: 114
+	[Serializable]
+	public class CosmeticParent
+	{
+		// Token: 0x040003C4 RID: 964
+		public SemiFunc.CosmeticType cosmeticType;
+
+		// Token: 0x040003C5 RID: 965
+		[Space]
+		public PlayerSpringImpulse springImpulse;
+
+		// Token: 0x040003C6 RID: 966
+		public Transform parent;
+
+		// Token: 0x040003C7 RID: 967
+		[Space]
+		public bool resetTransform;
+
+		// Token: 0x040003C8 RID: 968
+		[Space]
+		public List<Transform> baseMeshParents;
+
+		// Token: 0x040003C9 RID: 969
+		public List<Transform> baseMeshes;
+	}
+}

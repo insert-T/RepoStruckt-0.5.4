@@ -1,0 +1,844 @@
+using System;
+using System.Collections.Generic;
+using System.IO;
+using System.Linq;
+using System.Threading;
+using UnityEngine;
+
+// Token: 0x0200037E RID: 894
+public class MetaManager : MonoBehaviour
+{
+	// Token: 0x17000120 RID: 288
+	// (get) Token: 0x06002220 RID: 8736 RVA: 0x0017E031 File Offset: 0x0017C231
+	private string SavePathFull
+	{
+		get
+		{
+			return Path.Combine(Application.persistentDataPath, this.savePath + ".es3");
+		}
+	}
+
+	// Token: 0x17000121 RID: 289
+	// (get) Token: 0x06002221 RID: 8737 RVA: 0x0017E04D File Offset: 0x0017C24D
+	private string SavePathLegacyBackup
+	{
+		get
+		{
+			return Path.Combine(Application.persistentDataPath, this.savePath + ".bak");
+		}
+	}
+
+	// Token: 0x06002222 RID: 8738 RVA: 0x0017E069 File Offset: 0x0017C269
+	[RuntimeInitializeOnLoadMethod(RuntimeInitializeLoadType.SubsystemRegistration)]
+	private static void RuntimeInitializeOnLoad()
+	{
+		MetaManager.instance = null;
+	}
+
+	// Token: 0x06002223 RID: 8739 RVA: 0x0017E074 File Offset: 0x0017C274
+	private void Awake()
+	{
+		if (MetaManager.instance == null)
+		{
+			MetaManager.instance = this;
+			Object.DontDestroyOnLoad(base.gameObject);
+			for (int _i = 0; _i < this.colors.Count; _i++)
+			{
+				this.colors[_i].color = new Color(this.colors[_i].color.r, this.colors[_i].color.g, this.colors[_i].color.b, 1f);
+			}
+			if (Application.isEditor)
+			{
+				this.savePath += "Editor";
+			}
+			this.ColorsInitialize();
+			this.PresetsInitialize();
+			int nulLAssets = this.cosmeticAssets.Count((CosmeticAsset x) => !x);
+			if (nulLAssets > 0)
+			{
+				Debug.LogError(string.Format("MetaManager contains {0} null cosmetics assets!", nulLAssets));
+			}
+			for (int i = 0; i < this.cosmeticAssets.Count; i++)
+			{
+				if (this.cosmeticAssets[i] && (string.IsNullOrWhiteSpace(this.cosmeticAssets[i].assetId) || this.cosmeticAssets[i].assetId.StartsWith("vanilla:")))
+				{
+					this.cosmeticAssets[i].assetId = string.Format("vanilla:{0}", i);
+				}
+			}
+			return;
+		}
+		Object.Destroy(base.gameObject);
+	}
+
+	// Token: 0x06002224 RID: 8740 RVA: 0x0017E20C File Offset: 0x0017C40C
+	private void Start()
+	{
+		this.Load();
+		if (this.saveReady && DebugComputerCheck.instance && !DebugComputerCheck.instance.DebugDisable && DebugComputerCheck.instance.ItemDebug)
+		{
+			if (DebugComputerCheck.instance.CosmeticUnlockAll)
+			{
+				this.CosmeticUnlockAll();
+			}
+			if (DebugComputerCheck.instance.CosmeticReset)
+			{
+				this.Reset();
+			}
+		}
+	}
+
+	// Token: 0x06002225 RID: 8741 RVA: 0x0017E270 File Offset: 0x0017C470
+	private void OnValidate()
+	{
+		if (SemiFunc.OnValidateCheck())
+		{
+			return;
+		}
+		this.colors = this.colors.Distinct<SemiColor>().ToList<SemiColor>();
+		this.colorsUIOrder.RemoveAll((SemiColor item) => !item || !this.colors.Contains(item));
+		foreach (SemiColor item2 in this.colors)
+		{
+			if (item2 && !this.colorsUIOrder.Contains(item2))
+			{
+				this.colorsUIOrder.Add(item2);
+			}
+		}
+	}
+
+	// Token: 0x06002226 RID: 8742 RVA: 0x0017E314 File Offset: 0x0017C514
+	private ES3Settings MakeSettings(string _path)
+	{
+		return new ES3Settings(_path, new Enum[]
+		{
+			ES3.Location.File
+		})
+		{
+			encryptionType = ES3.EncryptionType.AES,
+			encryptionPassword = StatsManager.instance.totallyNormalString
+		};
+	}
+
+	// Token: 0x06002227 RID: 8743 RVA: 0x0017E342 File Offset: 0x0017C542
+	private List<string> GetBackups()
+	{
+		return Directory.GetFiles(Application.persistentDataPath, this.savePath + "_BACKUP*.es3").OrderByDescending(new Func<string, int>(SemiFunc.GetBackupNumber)).ToList<string>();
+	}
+
+	// Token: 0x06002228 RID: 8744 RVA: 0x0017E374 File Offset: 0x0017C574
+	private bool CreateBackup(string _path)
+	{
+		if (!SemiFunc.IsMainEditor() || !File.Exists(_path))
+		{
+			return false;
+		}
+		bool result;
+		try
+		{
+			List<string> _backups = this.GetBackups();
+			int _index = (_backups.Count > 0) ? (SemiFunc.GetBackupNumber(_backups[0]) + 1) : 1;
+			File.Copy(_path, Path.Combine(Application.persistentDataPath, string.Format("{0}_BACKUP{1}.es3", this.savePath, _index)), true);
+			foreach (string path in this.GetBackups().Skip(3))
+			{
+				SemiFunc.DeleteFileSafe(path);
+			}
+			result = true;
+		}
+		catch (Exception e)
+		{
+			Debug.LogWarning("[MetaSave] Could not back up " + Path.GetFileName(_path) + ": " + e.Message);
+			result = false;
+		}
+		return result;
+	}
+
+	// Token: 0x06002229 RID: 8745 RVA: 0x0017E458 File Offset: 0x0017C658
+	public void Save()
+	{
+		if (!SemiFunc.IsMainEditor() || !this.saveAllowed)
+		{
+			return;
+		}
+		try
+		{
+			ES3Settings _settings = this.MakeSettings(this.SavePathFull);
+			_settings.location = ES3.Location.Cache;
+			ES3.Save<List<int>>("cosmeticTokens", this.cosmeticTokens, _settings);
+			ES3.Save<List<int>>("cosmeticUnlocks", this.cosmeticUnlocks, _settings);
+			ES3.Save<List<int>>("cosmeticHistory", this.cosmeticHistory, _settings);
+			ES3.Save<List<int>>("cosmeticEquipped", this.cosmeticEquipped, _settings);
+			ES3.Save<List<List<int>>>("cosmeticPresets", this.cosmeticPresets, _settings);
+			ES3.Save<List<List<int>>>("colorPresets", this.colorPresets, _settings);
+			ES3.Save<int[]>("colorsEquipped", this.colorsEquipped, _settings);
+			ES3.StoreCachedFile(_settings);
+		}
+		catch (Exception e)
+		{
+			Debug.LogError(string.Format("[MetaSave] Save failed: {0}", e));
+		}
+	}
+
+	// Token: 0x0600222A RID: 8746 RVA: 0x0017E52C File Offset: 0x0017C72C
+	private bool TryLoad(string _path)
+	{
+		if (!File.Exists(_path))
+		{
+			return false;
+		}
+		bool result;
+		try
+		{
+			ES3Settings _saveFile = this.MakeSettings(_path);
+			if (!ES3.FileExists(_saveFile))
+			{
+				result = false;
+			}
+			else
+			{
+				if (ES3.KeyExists("cosmeticTokens", _saveFile))
+				{
+					this.cosmeticTokens = ES3.Load<List<int>>("cosmeticTokens", _saveFile);
+				}
+				if (ES3.KeyExists("cosmeticUnlocks", _saveFile))
+				{
+					this.cosmeticUnlocks = ES3.Load<List<int>>("cosmeticUnlocks", _saveFile);
+				}
+				if (ES3.KeyExists("cosmeticHistory", _saveFile))
+				{
+					this.cosmeticHistory = ES3.Load<List<int>>("cosmeticHistory", _saveFile);
+				}
+				if (ES3.KeyExists("cosmeticEquipped", _saveFile))
+				{
+					this.cosmeticEquipped = ES3.Load<List<int>>("cosmeticEquipped", _saveFile);
+				}
+				foreach (int _cosmetic in this.cosmeticEquipped.ToList<int>())
+				{
+					if (_cosmetic < 0 || _cosmetic >= this.cosmeticAssets.Count)
+					{
+						Debug.LogError("Invalid equipped cosmetic index: " + _cosmetic.ToString());
+						this.cosmeticEquipped.Remove(_cosmetic);
+					}
+				}
+				if (ES3.KeyExists("cosmeticPresets", _saveFile))
+				{
+					List<List<int>> _cosmeticPresets = ES3.Load<List<List<int>>>("cosmeticPresets", _saveFile);
+					if (_cosmeticPresets != null)
+					{
+						int _minLength = Mathf.Min(this.cosmeticPresets.Count, _cosmeticPresets.Count);
+						for (int i = 0; i < _minLength; i++)
+						{
+							this.cosmeticPresets[i] = _cosmeticPresets[i];
+						}
+					}
+				}
+				if (ES3.KeyExists("colorPresets", _saveFile))
+				{
+					List<List<int>> _colorPresets = ES3.Load<List<List<int>>>("colorPresets", _saveFile);
+					if (_colorPresets != null)
+					{
+						int _minLength2 = Mathf.Min(this.colorPresets.Count, _colorPresets.Count);
+						for (int j = 0; j < _minLength2; j++)
+						{
+							this.colorPresets[j] = _colorPresets[j];
+						}
+					}
+				}
+				if (ES3.KeyExists("colorsEquipped", _saveFile))
+				{
+					int[] _colorsEquipped = ES3.Load<int[]>("colorsEquipped", _saveFile);
+					if (_colorsEquipped != null)
+					{
+						int _minLength3 = Mathf.Min(this.colorsEquipped.Length, _colorsEquipped.Length);
+						for (int k = 0; k < _minLength3; k++)
+						{
+							this.colorsEquipped[k] = _colorsEquipped[k];
+						}
+					}
+				}
+				result = true;
+			}
+		}
+		catch (Exception e)
+		{
+			Debug.LogError(string.Format("[MetaSave] Failed to load {0}: {1}", Path.GetFileName(_path), e));
+			result = false;
+		}
+		return result;
+	}
+
+	// Token: 0x0600222B RID: 8747 RVA: 0x0017E7A0 File Offset: 0x0017C9A0
+	private bool TryLoadRetry(string _path)
+	{
+		if (!File.Exists(_path))
+		{
+			return false;
+		}
+		for (int _attempt = 1; _attempt < 5; _attempt++)
+		{
+			if (this.TryLoad(_path))
+			{
+				return true;
+			}
+			Thread.Sleep(200);
+		}
+		return this.TryLoad(_path);
+	}
+
+	// Token: 0x0600222C RID: 8748 RVA: 0x0017E7E0 File Offset: 0x0017C9E0
+	private void Load()
+	{
+		if (File.Exists(this.SavePathLegacyBackup))
+		{
+			this.CreateBackup(this.SavePathLegacyBackup);
+			SemiFunc.DeleteFileSafe(this.SavePathLegacyBackup);
+		}
+		if (this.TryLoadRetry(this.SavePathFull))
+		{
+			Debug.Log("[MetaSave] " + this.savePath + ".es3 found");
+			this.CreateBackup(this.SavePathFull);
+			this.saveAllowed = true;
+			this.saveReady = true;
+			return;
+		}
+		List<string> _backups = this.GetBackups();
+		foreach (string _backup in _backups)
+		{
+			if (this.TryLoadRetry(_backup))
+			{
+				Debug.LogWarning("[MetaSave] " + this.savePath + ".es3 restored from " + Path.GetFileName(_backup));
+				SemiFunc.DeleteFileSafe(this.SavePathFull);
+				this.saveAllowed = true;
+				this.Save();
+				this.saveReady = true;
+				return;
+			}
+		}
+		if (File.Exists(this.SavePathFull) || _backups.Count > 0)
+		{
+			Debug.LogError("[MetaSave] " + this.savePath + " exists but could not be loaded - saving disabled this session");
+			this.saveReady = true;
+			return;
+		}
+		Debug.LogWarning("[MetaSave] " + this.savePath + ".es3 not found - creating new");
+		this.saveAllowed = true;
+		this.Save();
+		this.saveReady = true;
+	}
+
+	// Token: 0x0600222D RID: 8749 RVA: 0x0017E948 File Offset: 0x0017CB48
+	public void Reset()
+	{
+		this.cosmeticTokens.Clear();
+		this.cosmeticUnlocks.Clear();
+		this.cosmeticHistory.Clear();
+		this.cosmeticEquipped.Clear();
+		this.cosmeticPresets.Clear();
+		for (int _i = 0; _i < this.presetSlots; _i++)
+		{
+			this.cosmeticPresets.Add(new List<int>());
+		}
+		string _cacheFolderName = Application.isEditor ? Path.Combine("Cache", "Editor") : "Cache";
+		SemiFunc.DeleteDirectoriesRecursive(Path.Combine(Application.persistentDataPath, _cacheFolderName, "Icons", this.presetCacheFolder));
+		CosmeticTokenUI cosmeticTokenUI = CosmeticTokenUI.instance;
+		if (cosmeticTokenUI != null)
+		{
+			cosmeticTokenUI.Setup();
+		}
+		if (MenuManager.instance.currentMenuPage)
+		{
+			MenuPageColor menuPageColor = MenuManager.instance.currentMenuPage.GetComponent<MenuPageColor>();
+			if (menuPageColor)
+			{
+				menuPageColor.ConfirmButton();
+			}
+			MenuPageCosmetics menuPageCosmetics = MenuManager.instance.currentMenuPage.GetComponent<MenuPageCosmetics>();
+			if (menuPageCosmetics)
+			{
+				menuPageCosmetics.ConfirmButton();
+			}
+		}
+		SemiFunc.DeleteFileSafe(this.SavePathFull);
+		foreach (string path in this.GetBackups())
+		{
+			SemiFunc.DeleteFileSafe(path);
+		}
+		this.Save();
+	}
+
+	// Token: 0x0600222E RID: 8750 RVA: 0x0017EA9C File Offset: 0x0017CC9C
+	public bool CosmeticHistoryAdd(CosmeticAsset _cosmeticAsset)
+	{
+		int _index = this.cosmeticAssets.IndexOf(_cosmeticAsset);
+		if (_index == -1)
+		{
+			Debug.LogError("Failed to add cosmetic to history: " + _cosmeticAsset.name);
+			return false;
+		}
+		if (this.cosmeticHistory.Contains(_index))
+		{
+			Debug.LogError("Cosmetic already in history: " + _cosmeticAsset.name);
+			return false;
+		}
+		this.cosmeticHistory.Add(_index);
+		return true;
+	}
+
+	// Token: 0x0600222F RID: 8751 RVA: 0x0017EB04 File Offset: 0x0017CD04
+	public bool CosmeticUnlock(CosmeticAsset _cosmeticAsset)
+	{
+		int _index = this.cosmeticAssets.IndexOf(_cosmeticAsset);
+		if (_index == -1)
+		{
+			Debug.LogError("Failed to unlock cosmetic: " + _cosmeticAsset.name);
+			return false;
+		}
+		if (this.cosmeticUnlocks.Contains(_index))
+		{
+			Debug.LogError("Cosmetic already unlocked: " + _cosmeticAsset.name);
+			return false;
+		}
+		this.cosmeticUnlocks.Add(_index);
+		this.Save();
+		return true;
+	}
+
+	// Token: 0x06002230 RID: 8752 RVA: 0x0017EB74 File Offset: 0x0017CD74
+	public bool CosmeticLock(CosmeticAsset _cosmeticAsset)
+	{
+		int _index = this.cosmeticAssets.IndexOf(_cosmeticAsset);
+		if (_index == -1)
+		{
+			Debug.LogError("Failed to lock cosmetic: " + _cosmeticAsset.name);
+			return false;
+		}
+		if (!this.cosmeticUnlocks.Contains(_index))
+		{
+			Debug.LogError("Cosmetic already locked: " + _cosmeticAsset.name);
+			return false;
+		}
+		this.cosmeticUnlocks.Remove(_index);
+		this.Save();
+		return true;
+	}
+
+	// Token: 0x06002231 RID: 8753 RVA: 0x0017EBE4 File Offset: 0x0017CDE4
+	public bool CosmeticUnlockAll()
+	{
+		bool _success = false;
+		for (int i = 0; i < this.cosmeticAssets.Count; i++)
+		{
+			if (!this.cosmeticUnlocks.Contains(i))
+			{
+				this.cosmeticUnlocks.Add(i);
+				_success = true;
+				if (this.cosmeticAssets[i])
+				{
+					SemiLogger.LogDev("Force unlocked cosmetic: " + this.cosmeticAssets[i].name, null, null, true, true);
+				}
+			}
+		}
+		if (_success)
+		{
+			this.Save();
+		}
+		return _success;
+	}
+
+	// Token: 0x06002232 RID: 8754 RVA: 0x0017EC70 File Offset: 0x0017CE70
+	private List<int> GetPossibleCosmetics(SemiFunc.Rarity _rarity, bool _requireFinalized)
+	{
+		List<int> _list = new List<int>();
+		foreach (CosmeticAsset _cosmetic in this.cosmeticAssets)
+		{
+			if (_cosmetic && _cosmetic.rarity == _rarity && _cosmetic.prefab.IsValid() && (!_requireFinalized || _cosmetic.status != CosmeticAsset.Status.Finalized))
+			{
+				int _index = this.cosmeticAssets.IndexOf(_cosmetic);
+				if (!this.cosmeticUnlocks.Contains(_index))
+				{
+					_list.Add(_index);
+				}
+			}
+		}
+		return _list;
+	}
+
+	// Token: 0x06002233 RID: 8755 RVA: 0x0017ED10 File Offset: 0x0017CF10
+	public CosmeticAsset CosmeticLockedGet(SemiFunc.Rarity _rarity)
+	{
+		bool _requireFinalized = GameManager.instance && GameManager.instance.IsWIPActive(DebugCommandHandler.WIPTypes.Cosmetic);
+		List<int> _possibleCosmetics = this.GetPossibleCosmetics(_rarity, _requireFinalized);
+		if (_possibleCosmetics.Count == 0 && _requireFinalized)
+		{
+			_possibleCosmetics = this.GetPossibleCosmetics(_rarity, false);
+		}
+		if (_possibleCosmetics.Count == 0)
+		{
+			return null;
+		}
+		_possibleCosmetics.Shuffle<int>();
+		int _randomIndex = _possibleCosmetics[Random.Range(0, _possibleCosmetics.Count)];
+		return this.cosmeticAssets[_randomIndex];
+	}
+
+	// Token: 0x06002234 RID: 8756 RVA: 0x0017ED88 File Offset: 0x0017CF88
+	public bool CosmeticEquip(CosmeticAsset _cosmeticAssetNew, bool _isPreview)
+	{
+		if (_cosmeticAssetNew == null)
+		{
+			Debug.LogError("Missing cosmetic in equip");
+			return false;
+		}
+		int _index = this.cosmeticAssets.IndexOf(_cosmeticAssetNew);
+		if (_index == -1)
+		{
+			Debug.LogError("Cosmetic not in asset list: " + _cosmeticAssetNew.name);
+			return false;
+		}
+		if (!this.cosmeticUnlocks.Contains(_index))
+		{
+			Debug.LogError("Cosmetic not unlocked: " + _cosmeticAssetNew.name);
+			return false;
+		}
+		List<int> _cosmeticEquipped;
+		if (_isPreview)
+		{
+			if (!this.cosmeticEquippedPreview.Contains(_index))
+			{
+				this.cosmeticEquippedPreview.Add(_index);
+			}
+			_cosmeticEquipped = this.cosmeticEquippedPreview.ToList<int>();
+		}
+		else
+		{
+			if (this.cosmeticEquipped.Contains(_index))
+			{
+				return false;
+			}
+			this.cosmeticEquipped.Add(_index);
+			_cosmeticEquipped = this.cosmeticEquipped.ToList<int>();
+		}
+		foreach (CosmeticAsset _cosmeticCurrent in this.GetCosmeticsToUnequip(_cosmeticEquipped, _cosmeticAssetNew))
+		{
+			this.CosmeticUnequip(_cosmeticCurrent, _isPreview, true);
+		}
+		if (_isPreview)
+		{
+			if (_cosmeticAssetNew.defaultColor)
+			{
+				this.colorsEquippedPreview[(int)_cosmeticAssetNew.type] = this.colors.IndexOf(_cosmeticAssetNew.defaultColor);
+			}
+			else
+			{
+				this.colorsEquippedPreview[(int)_cosmeticAssetNew.type] = 0;
+			}
+		}
+		else if (_cosmeticAssetNew.defaultColor)
+		{
+			this.colorsEquipped[(int)_cosmeticAssetNew.type] = this.colors.IndexOf(_cosmeticAssetNew.defaultColor);
+		}
+		else
+		{
+			this.colorsEquipped[(int)_cosmeticAssetNew.type] = 0;
+		}
+		return true;
+	}
+
+	// Token: 0x06002235 RID: 8757 RVA: 0x0017EF14 File Offset: 0x0017D114
+	public bool CosmeticUnequip(CosmeticAsset _cosmeticAsset, bool _isPreview, bool _resetColor = true)
+	{
+		if (_cosmeticAsset == null)
+		{
+			Debug.LogError("Missing cosmetic in unequip");
+			return false;
+		}
+		int _index = this.cosmeticAssets.IndexOf(_cosmeticAsset);
+		if (_index == -1)
+		{
+			Debug.LogError("Cosmetic not in asset list: " + _cosmeticAsset.name);
+			return false;
+		}
+		int _prevDefaultColor = 0;
+		CosmeticTypeAsset _cosmeticTypeAsset = this.cosmeticTypeAssets[(int)_cosmeticAsset.type];
+		if (_cosmeticTypeAsset && !_cosmeticTypeAsset.canEquipMultiple && _cosmeticAsset.defaultColor)
+		{
+			_prevDefaultColor = this.colors.IndexOf(_cosmeticAsset.defaultColor);
+		}
+		if (_isPreview)
+		{
+			if (!this.cosmeticEquippedPreview.Contains(_index))
+			{
+				return false;
+			}
+			int _equippedIndex = this.cosmeticEquippedPreview.IndexOf(_index);
+			this.cosmeticEquippedPreview.RemoveAt(_equippedIndex);
+			if (_resetColor || _prevDefaultColor == this.colorsEquippedPreview[(int)_cosmeticAsset.type])
+			{
+				this.colorsEquippedPreview[(int)_cosmeticAsset.type] = 0;
+			}
+		}
+		else
+		{
+			if (!this.cosmeticEquipped.Contains(_index))
+			{
+				return false;
+			}
+			int _equippedIndex2 = this.cosmeticEquipped.IndexOf(_index);
+			this.cosmeticEquipped.RemoveAt(_equippedIndex2);
+			if (_resetColor || _prevDefaultColor == this.colorsEquipped[(int)_cosmeticAsset.type])
+			{
+				this.colorsEquipped[(int)_cosmeticAsset.type] = 0;
+			}
+		}
+		return true;
+	}
+
+	// Token: 0x06002236 RID: 8758 RVA: 0x0017F040 File Offset: 0x0017D240
+	public List<CosmeticAsset> GetCosmeticsToUnequip(List<int> _cosmeticEquipped, CosmeticAsset _cosmeticAssetNew)
+	{
+		List<CosmeticAsset> _cosmeticsToUnequip = new List<CosmeticAsset>();
+		if (!_cosmeticAssetNew)
+		{
+			return _cosmeticsToUnequip;
+		}
+		CosmeticTypeAsset _cosmeticTypeAssetNew = this.cosmeticTypeAssets[(int)_cosmeticAssetNew.type];
+		foreach (int _cosmeticIndex in _cosmeticEquipped)
+		{
+			CosmeticAsset _cosmeticCurrent = this.cosmeticAssets[_cosmeticIndex];
+			if (_cosmeticCurrent && !(_cosmeticCurrent == _cosmeticAssetNew))
+			{
+				CosmeticTypeAsset _cosmeticTypeAssetCurrent = this.cosmeticTypeAssets[(int)_cosmeticCurrent.type];
+				bool _unequipped = false;
+				if ((_cosmeticCurrent.type == _cosmeticAssetNew.type && !_cosmeticTypeAssetNew.canEquipMultiple) || _cosmeticTypeAssetNew.disabledTypeList.Contains(_cosmeticTypeAssetCurrent.type) || _cosmeticTypeAssetCurrent.disabledTypeList.Contains(_cosmeticTypeAssetNew.type))
+				{
+					_cosmeticsToUnequip.Add(_cosmeticCurrent);
+					_unequipped = true;
+				}
+				if (!_unequipped)
+				{
+					foreach (CosmeticCustomCondition.Type _customConditionNew in _cosmeticTypeAssetNew.disabledCustomTypeList)
+					{
+						if (_cosmeticCurrent.customTypeList.Contains(_customConditionNew) || _cosmeticTypeAssetCurrent.customTypeList.Contains(_customConditionNew))
+						{
+							_cosmeticsToUnequip.Add(_cosmeticCurrent);
+							_unequipped = true;
+							break;
+						}
+					}
+					if (!_unequipped)
+					{
+						foreach (CosmeticCustomCondition.Type _customConditionCurrent in _cosmeticTypeAssetCurrent.disabledCustomTypeList)
+						{
+							if (_cosmeticAssetNew.customTypeList.Contains(_customConditionCurrent) || _cosmeticTypeAssetNew.customTypeList.Contains(_customConditionCurrent))
+							{
+								_cosmeticsToUnequip.Add(_cosmeticCurrent);
+								_unequipped = true;
+								break;
+							}
+						}
+					}
+				}
+			}
+		}
+		return _cosmeticsToUnequip;
+	}
+
+	// Token: 0x06002237 RID: 8759 RVA: 0x0017F240 File Offset: 0x0017D440
+	public void CosmeticPreviewSet(bool _state)
+	{
+		if (!_state)
+		{
+			this.cosmeticEquippedPreview = new List<int>();
+		}
+		this.cosmeticPreviewEnabled = _state;
+		this.colorsPreviewEnabled = _state;
+	}
+
+	// Token: 0x06002238 RID: 8760 RVA: 0x0017F260 File Offset: 0x0017D460
+	public bool CosmeticPlayerUpdateLocal(bool _synced, bool _forced = false)
+	{
+		PlayerAvatar _localPlayer = SemiFunc.PlayerGetLocal();
+		if (!_localPlayer)
+		{
+			return false;
+		}
+		bool _success = false;
+		PlayerCosmetics _playerCosmetics = _localPlayer.playerCosmetics;
+		if (_playerCosmetics && !_playerCosmetics.firstSetup && (_synced || _forced))
+		{
+			_playerCosmetics.SetupCosmetics(_synced, _forced, null);
+			_playerCosmetics.SetupColors(_synced, null);
+			_success = true;
+		}
+		if (_localPlayer.playerDeathHead && (_synced || _forced))
+		{
+			PlayerCosmetics _deathHeadCosmetics = _localPlayer.playerDeathHead.playerCosmetics;
+			if (_deathHeadCosmetics && !_deathHeadCosmetics.firstSetup)
+			{
+				_deathHeadCosmetics.SetupCosmetics(_synced, _forced, null);
+				_deathHeadCosmetics.SetupColors(_synced, null);
+				_success = true;
+			}
+		}
+		if (PlayerExpressionsUI.instance && (_synced || _forced))
+		{
+			PlayerCosmetics _playerExpressionsCosmetics = PlayerExpressionsUI.instance.playerAvatarVisuals.playerCosmetics;
+			if (_playerExpressionsCosmetics && !_playerExpressionsCosmetics.firstSetup)
+			{
+				_playerExpressionsCosmetics.SetupCosmetics(false, _forced, null);
+				_playerExpressionsCosmetics.SetupColors(false, null);
+				_success = true;
+			}
+		}
+		if (PlayerAvatarMenu.instance)
+		{
+			PlayerCosmetics _playerCosmeticsMenu = PlayerAvatarMenu.instance.playerCosmetics;
+			if (_playerCosmeticsMenu && !_playerCosmeticsMenu.firstSetup)
+			{
+				_playerCosmeticsMenu.SetupCosmetics(false, _forced, null);
+				_playerCosmeticsMenu.SetupColors(false, null);
+				_success = true;
+			}
+		}
+		return _success;
+	}
+
+	// Token: 0x06002239 RID: 8761 RVA: 0x0017F378 File Offset: 0x0017D578
+	public void CosmeticTokenAdd(SemiFunc.Rarity _rarity)
+	{
+		this.cosmeticTokens.Add((int)_rarity);
+		CosmeticTokenUI.instance.Setup();
+		this.Save();
+	}
+
+	// Token: 0x0600223A RID: 8762 RVA: 0x0017F396 File Offset: 0x0017D596
+	public void CosmeticTokenRemove()
+	{
+		if (this.cosmeticTokens.Count == 0)
+		{
+			return;
+		}
+		this.cosmeticTokens.RemoveAt(this.cosmeticTokens.Count - 1);
+		CosmeticTokenUI.instance.Setup();
+		this.Save();
+	}
+
+	// Token: 0x0600223B RID: 8763 RVA: 0x0017F3D0 File Offset: 0x0017D5D0
+	private void ColorsInitialize()
+	{
+		this.colorsEquipped = new int[Enum.GetValues(typeof(SemiFunc.CosmeticType)).Length];
+		for (int i = 0; i < this.colorsEquipped.Length; i++)
+		{
+			this.colorsEquipped[i] = 0;
+		}
+	}
+
+	// Token: 0x0600223C RID: 8764 RVA: 0x0017F418 File Offset: 0x0017D618
+	public void CosmeticColorSet(int _index, int _colorID)
+	{
+		this.colorsEquipped[_index] = _colorID;
+	}
+
+	// Token: 0x0600223D RID: 8765 RVA: 0x0017F424 File Offset: 0x0017D624
+	private void PresetsInitialize()
+	{
+		this.cosmeticPresets.Clear();
+		this.colorPresets.Clear();
+		for (int _i = 0; _i < this.presetSlots; _i++)
+		{
+			this.cosmeticPresets.Add(new List<int>());
+			this.colorPresets.Add(new List<int>());
+		}
+	}
+
+	// Token: 0x0600223E RID: 8766 RVA: 0x0017F478 File Offset: 0x0017D678
+	public void CosmeticPresetSet(int _index, List<int> _cosmeticEquipped, List<int> _colorsEquipped)
+	{
+		this.cosmeticPresets[_index] = _cosmeticEquipped.ToList<int>();
+		this.colorPresets[_index] = _colorsEquipped.ToList<int>();
+	}
+
+	// Token: 0x0600223F RID: 8767 RVA: 0x0017F49E File Offset: 0x0017D69E
+	public void CosmeticTypeAssetSort()
+	{
+		this.cosmeticTypeAssets = (from x in this.cosmeticTypeAssets
+		orderby x.type
+		select x).ToList<CosmeticTypeAsset>();
+	}
+
+	// Token: 0x040037DC RID: 14300
+	internal string savePath = "MetaSave";
+
+	// Token: 0x040037DD RID: 14301
+	internal string presetCacheFolder = "CosmeticsPresets";
+
+	// Token: 0x040037DE RID: 14302
+	private int presetSlots = 28;
+
+	// Token: 0x040037DF RID: 14303
+	private const int fileRetryAttempts = 5;
+
+	// Token: 0x040037E0 RID: 14304
+	private const int fileRetryDelay = 200;
+
+	// Token: 0x040037E1 RID: 14305
+	public static MetaManager instance;
+
+	// Token: 0x040037E2 RID: 14306
+	internal bool saveReady;
+
+	// Token: 0x040037E3 RID: 14307
+	private bool saveAllowed;
+
+	// Token: 0x040037E4 RID: 14308
+	internal List<int> cosmeticTokens = new List<int>();
+
+	// Token: 0x040037E5 RID: 14309
+	internal List<int> cosmeticUnlocks = new List<int>();
+
+	// Token: 0x040037E6 RID: 14310
+	internal List<int> cosmeticHistory = new List<int>();
+
+	// Token: 0x040037E7 RID: 14311
+	internal List<int> cosmeticEquipped = new List<int>();
+
+	// Token: 0x040037E8 RID: 14312
+	internal bool cosmeticPreviewEnabled;
+
+	// Token: 0x040037E9 RID: 14313
+	internal List<int> cosmeticEquippedPreview = new List<int>();
+
+	// Token: 0x040037EA RID: 14314
+	internal int[] colorsEquipped;
+
+	// Token: 0x040037EB RID: 14315
+	internal bool colorsPreviewEnabled;
+
+	// Token: 0x040037EC RID: 14316
+	internal int[] colorsEquippedPreview;
+
+	// Token: 0x040037ED RID: 14317
+	internal List<List<int>> cosmeticPresets = new List<List<int>>();
+
+	// Token: 0x040037EE RID: 14318
+	internal List<List<int>> colorPresets = new List<List<int>>();
+
+	// Token: 0x040037EF RID: 14319
+	private int debugBlockedOrder;
+
+	// Token: 0x040037F0 RID: 14320
+	[Space]
+	public List<CosmeticTypeAsset> cosmeticTypeAssets = new List<CosmeticTypeAsset>();
+
+	// Token: 0x040037F1 RID: 14321
+	[Space]
+	public List<CosmeticCategoryAsset> CosmeticCategoryAssets = new List<CosmeticCategoryAsset>();
+
+	// Token: 0x040037F2 RID: 14322
+	[Space]
+	public List<CosmeticAsset> cosmeticAssets = new List<CosmeticAsset>();
+
+	// Token: 0x040037F3 RID: 14323
+	[Space]
+	public List<SemiColor> colors;
+
+	// Token: 0x040037F4 RID: 14324
+	public List<SemiColor> colorsUIOrder;
+}

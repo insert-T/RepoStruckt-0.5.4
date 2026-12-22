@@ -1,0 +1,684 @@
+using System;
+using System.Collections.Generic;
+using Photon.Pun;
+using UnityEngine;
+
+// Token: 0x02000348 RID: 840
+public class CosmeticWorldObject : MonoBehaviour
+{
+	// Token: 0x060020A6 RID: 8358 RVA: 0x00171F94 File Offset: 0x00170194
+	private void Awake()
+	{
+		this.blinkMaterial = this.blinkRenderer.material;
+		this.blinkMaterialDefault = this.blinkMaterial.GetColor(this.materialEmissionProperty);
+		this.photonView = base.GetComponent<PhotonView>();
+		this.spawnPosition = base.transform.position;
+		this.physGrabObject = base.GetComponent<PhysGrabObject>();
+		this.notValuableObject = base.GetComponent<NotValuableObject>();
+		this.valuableVolumeDebugDisplay = base.GetComponent<ValuableVolumeDebugDisplay>();
+		this.roomVolumeCheck = base.GetComponent<RoomVolumeCheck>();
+		this.grabArea = base.GetComponent<PhysGrabObjectGrabArea>();
+		this.discoverCustom = base.GetComponent<ValuableDiscoverCustom>();
+		this.particleScriptExplosion = base.GetComponent<ParticleScriptExplosion>();
+	}
+
+	// Token: 0x060020A7 RID: 8359 RVA: 0x0017203C File Offset: 0x0017023C
+	private void Start()
+	{
+		if (!LevelGenerator.Instance.Generated)
+		{
+			ValuableDirector.instance.cosmeticWorldObjectSpawnAmount++;
+		}
+		RoundDirector.instance.cosmeticWorldObjects.Add(this);
+		if (TutorialDirector.instance.TutorialSettingCheck(DataDirector.Setting.TutorialCosmeticWorldObject1, 1))
+		{
+			this.tutorialActive = true;
+		}
+	}
+
+	// Token: 0x060020A8 RID: 8360 RVA: 0x0017208D File Offset: 0x0017028D
+	private void Update()
+	{
+		this.BlinkLogic();
+		this.ExtractionEnterLogic();
+		this.ExplodingLogic();
+		this.HealthLogic();
+		this.TutorialLogic();
+	}
+
+	// Token: 0x060020A9 RID: 8361 RVA: 0x001720B0 File Offset: 0x001702B0
+	private void HealthLogic()
+	{
+		float _healthAmount = (float)this.notValuableObject.healthCurrent / (float)this.notValuableObject.healthMax;
+		if (_healthAmount != this.healthAmountTarget && SemiFunc.IsMasterClientOrSingleplayer())
+		{
+			if (_healthAmount < this.healthAmountTarget)
+			{
+				if ((double)_healthAmount > 0.66)
+				{
+					this.BlinkStart(CosmeticWorldObject.BlinkType.HealthHigh, false);
+				}
+				else if ((double)_healthAmount > 0.33)
+				{
+					this.BlinkStart(CosmeticWorldObject.BlinkType.HealthMedium, false);
+				}
+				else
+				{
+					this.BlinkStart(CosmeticWorldObject.BlinkType.HealthLow, false);
+				}
+			}
+			else if (_healthAmount > this.healthAmountTarget)
+			{
+				this.BlinkStart(CosmeticWorldObject.BlinkType.Healed, true);
+			}
+			if (SemiFunc.IsMultiplayer())
+			{
+				this.photonView.RPC("HealthUpdateRPC", RpcTarget.All, new object[]
+				{
+					_healthAmount
+				});
+			}
+			else
+			{
+				this.HealthUpdateRPC(_healthAmount, default(PhotonMessageInfo));
+			}
+		}
+		float _healthSpring = SemiFunc.SpringFloatGet(this.healthAmountSpring, this.healthAmountTarget, -1f);
+		if (this.healthFlashLerp < 1f)
+		{
+			this.healthFlashLerp += 3f * Time.deltaTime;
+			this.healthFlashLerp = Mathf.Clamp01(this.healthFlashLerp);
+		}
+		Color _color = Color.Lerp(Color.white, this.healthGradient.Evaluate(_healthSpring), this.healthFlashLerp);
+		this.health.healthMaterial.SetColor(this.materialColorProperty, _color);
+		this.health.healthMaterial.SetColor(this.materialEmissionProperty, _color);
+		this.health.healthTransform.localScale = new Vector3(_healthSpring, this.health.healthTransform.localScale.y, this.health.healthTransform.localScale.z);
+		float _dot = Vector3.Dot(this.health.forwardTransform.forward, Vector3.up);
+		if (_dot < 0.75f && _dot > -0.75f)
+		{
+			this.health.rotationHelperTransform.rotation = Quaternion.LookRotation(Vector3.up);
+			this.ringRotationTarget = this.health.rotationHelperTransform.localRotation;
+			this.ringRotationTarget.eulerAngles = new Vector3(0f, this.ringRotationTarget.eulerAngles.y, 0f);
+			this.health.rotationHelperTransform.localRotation = Quaternion.identity;
+		}
+		if (this.ringRotationTargetCooldown <= 0f)
+		{
+			if (this.ringRotationTargetSpring != this.ringRotationTarget)
+			{
+				Quaternion a = this.ringRotationTargetSpring;
+				this.ringRotationTargetSpring = Quaternion.RotateTowards(this.ringRotationTargetSpring, this.ringRotationTarget, 45f);
+				if (Quaternion.Angle(this.ringRotationTargetSpring, this.ringRotationTarget) < 10f)
+				{
+					this.ringRotationTargetSpring = this.ringRotationTarget;
+				}
+				float _angle = Quaternion.Angle(a, this.ringRotationTargetSpring);
+				if (_angle >= 10f)
+				{
+					this.soundRingMove.Pitch = 2f - Mathf.Clamp01(_angle / 45f) * 1.5f;
+					this.soundRingMove.Play(this.physGrabObject.centerPoint, 1f, 1f, 1f, 1f);
+				}
+			}
+			this.ringRotationTargetCooldown = 0.2f;
+		}
+		else
+		{
+			this.ringRotationTargetCooldown -= Time.deltaTime;
+		}
+		if (float.IsNaN(this.ringRotationSpring.lastRotation.normalized.eulerAngles.x))
+		{
+			this.ringRotationSpring.lastRotation = Quaternion.identity;
+			this.ringRotationTargetSpring = Quaternion.identity;
+		}
+		Quaternion _newRotation = SemiFunc.SpringQuaternionGet(this.ringRotationSpring, this.ringRotationTargetSpring, -1f);
+		if (this.health.ringTransform.localRotation != _newRotation)
+		{
+			this.health.ringTransform.localRotation = _newRotation;
+		}
+		foreach (PhysGrabber physGrabber in this.grabArea.listOfAllGrabbers)
+		{
+			physGrabber.OverrideGrabPoint(this.grabArea.grabAreas[0].grabAreaTransform);
+			physGrabber.OverrideColorToGreen(0.1f);
+		}
+		if (SemiFunc.IsMasterClientOrSingleplayer())
+		{
+			if (this.grabArea.listOfAllGrabbers.Count > 0)
+			{
+				this.healTimer += Time.deltaTime;
+				if (this.healTimer >= 1f)
+				{
+					foreach (PhysGrabber physGrabber2 in this.grabArea.listOfAllGrabbers)
+					{
+						PlayerAvatar _otherPlayerAvatar = physGrabber2.playerAvatar;
+						if (this.notValuableObject.healthCurrent != this.notValuableObject.healthMax && _otherPlayerAvatar.playerHealth.health > 10)
+						{
+							this.notValuableObject.healthCurrent += 20;
+							this.notValuableObject.healthCurrent = Mathf.Clamp(this.notValuableObject.healthCurrent, 0, this.notValuableObject.healthMax);
+							_otherPlayerAvatar.playerHealth.HurtOther(10, Vector3.zero, false, -1, true);
+						}
+					}
+					this.healTimer = 0f;
+				}
+			}
+			else
+			{
+				this.healTimer = 0f;
+			}
+		}
+		if (this.grabArea.listOfAllGrabbers.Count > 0)
+		{
+			if (!this.healButtonState)
+			{
+				this.healButtonState = true;
+				this.soundButtonPress.Play(this.physGrabObject.centerPoint, 1f, 1f, 1f, 1f);
+				this.health.grabIconMaterial.SetColor(this.materialEmissionProperty, this.health.grabIconColorActive);
+				this.health.grabIconMaterial.mainTextureOffset = new Vector2(0.5f, 0f);
+				this.buttonSpring.springVelocity = -15f;
+			}
+			this.health.buttonTransform.localScale = new Vector3(1f, 1f, SemiFunc.SpringFloatGet(this.buttonSpring, 0.5f, -1f));
+			return;
+		}
+		if (this.healButtonState)
+		{
+			this.healButtonState = false;
+			this.soundButtonRelease.Play(this.physGrabObject.centerPoint, 1f, 1f, 1f, 1f);
+			this.health.grabIconMaterial.SetColor(this.materialEmissionProperty, this.health.grabIconColorInactive);
+			this.health.grabIconMaterial.mainTextureOffset = new Vector2(0f, 0f);
+			this.buttonSpring.springVelocity = 20f;
+		}
+		this.health.buttonTransform.localScale = new Vector3(1f, 1f, SemiFunc.SpringFloatGet(this.buttonSpring, 1f, -1f));
+	}
+
+	// Token: 0x060020AA RID: 8362 RVA: 0x00172784 File Offset: 0x00170984
+	[PunRPC]
+	private void HealthUpdateRPC(float _healthAmount, PhotonMessageInfo _info = default(PhotonMessageInfo))
+	{
+		if (!SemiFunc.MasterOnlyRPC(_info))
+		{
+			return;
+		}
+		this.healthAmountTarget = _healthAmount;
+		this.healthFlashLerp = 0f;
+	}
+
+	// Token: 0x060020AB RID: 8363 RVA: 0x001727A4 File Offset: 0x001709A4
+	private void BlinkLogic()
+	{
+		if (this.blinking)
+		{
+			this.blinkTimer -= Time.deltaTime;
+			if (this.blinkTimer <= 0f)
+			{
+				if (this.blinkState)
+				{
+					this.blinkTimer = this.blinkClass.blinkIntervalOn;
+					if (this.blinkClass.type != CosmeticWorldObject.BlinkType.Exploding)
+					{
+						this.blinkCount++;
+					}
+					if (this.blinkCount >= this.blinkClass.blinkCount)
+					{
+						this.blinking = false;
+					}
+					this.blinkState = false;
+				}
+				else
+				{
+					this.blinkTimer = this.blinkClass.blinkIntervalOff;
+					if (!this.blinkClass.soundPlayOnce || this.blinkCount == 0)
+					{
+						if (this.blinkClass.type == CosmeticWorldObject.BlinkType.Exploding)
+						{
+							this.blinkClass.sound.Pitch = 1f + this.explodingTime * 0.25f;
+							this.blinkClass.sound.Play(this.physGrabObject.centerPoint, 1f, 1f, 1f, 1f);
+						}
+						else
+						{
+							this.blinkClass.sound.Play(this.physGrabObject.centerPoint, 1f, 1f, 1f, 1f);
+						}
+					}
+					this.blinkState = true;
+				}
+				this.blinkMaterialColorLerp = 0f;
+			}
+		}
+		if (this.blinkMaterialColorLerp < 1f)
+		{
+			this.blinkMaterialColorLerp += 15f * Time.deltaTime;
+			if (this.blinkState)
+			{
+				this.blinkMaterialColor = Color.Lerp(this.blinkMaterialDefault, Color.black, this.blinkCurve.Evaluate(this.blinkMaterialColorLerp));
+			}
+			else
+			{
+				this.blinkMaterialColor = Color.Lerp(Color.black, this.blinkMaterialDefault, this.blinkCurve.Evaluate(this.blinkMaterialColorLerp));
+			}
+			this.blinkMaterial.SetColor(this.materialEmissionProperty, this.blinkMaterialColor);
+		}
+	}
+
+	// Token: 0x060020AC RID: 8364 RVA: 0x001729A0 File Offset: 0x00170BA0
+	private void BlinkStart(CosmeticWorldObject.BlinkType _type, bool _forced = false)
+	{
+		if (!SemiFunc.IsMasterClientOrSingleplayer())
+		{
+			return;
+		}
+		if (!_forced && this.blinking && _type <= this.blinkType)
+		{
+			return;
+		}
+		if (SemiFunc.IsMultiplayer())
+		{
+			this.photonView.RPC("BlinkStartRPC", RpcTarget.All, new object[]
+			{
+				_type
+			});
+			return;
+		}
+		this.BlinkStartRPC(_type, default(PhotonMessageInfo));
+	}
+
+	// Token: 0x060020AD RID: 8365 RVA: 0x00172A04 File Offset: 0x00170C04
+	[PunRPC]
+	private void BlinkStartRPC(CosmeticWorldObject.BlinkType _type, PhotonMessageInfo _info = default(PhotonMessageInfo))
+	{
+		if (!SemiFunc.MasterOnlyRPC(_info))
+		{
+			return;
+		}
+		this.blinkType = _type;
+		this.blinkClass = this.blinkSetups.Find((CosmeticWorldObject.BlinkClass x) => x.type == this.blinkType);
+		this.blinking = true;
+		this.blinkState = false;
+		this.blinkCount = 0;
+		this.blinkTimer = 0f;
+	}
+
+	// Token: 0x060020AE RID: 8366 RVA: 0x00172A5E File Offset: 0x00170C5E
+	private void ExtractionEnterLogic()
+	{
+		if (this.inExtraction != this.roomVolumeCheck.inExtractionPoint)
+		{
+			this.inExtraction = this.roomVolumeCheck.inExtractionPoint;
+			if (this.inExtraction)
+			{
+				this.BlinkStart(CosmeticWorldObject.BlinkType.Extraction, false);
+			}
+		}
+	}
+
+	// Token: 0x060020AF RID: 8367 RVA: 0x00172A94 File Offset: 0x00170C94
+	public void Extract()
+	{
+		if (SemiFunc.IsMultiplayer())
+		{
+			this.photonView.RPC("ExtractRPC", RpcTarget.All, Array.Empty<object>());
+		}
+		else
+		{
+			this.ExtractRPC(default(PhotonMessageInfo));
+		}
+		this.physGrabObject.DestroyPhysGrabObject();
+	}
+
+	// Token: 0x060020B0 RID: 8368 RVA: 0x00172ADC File Offset: 0x00170CDC
+	[PunRPC]
+	private void ExtractRPC(PhotonMessageInfo _info = default(PhotonMessageInfo))
+	{
+		if (!SemiFunc.MasterOnlyRPC(_info))
+		{
+			return;
+		}
+		if (!this.inExtraction)
+		{
+			return;
+		}
+		int extractedCount = RoundDirector.instance.cosmeticWorldObjectsExtracted.Count;
+		int expectedCount = ValuableDirector.instance.CosmeticWorldObjectLevelLoopsClampedGet();
+		if (ValuableDirector.instance.cosmeticWorldObjectDebug == ValuableDirector.CosmeticWorldObjectDebug.Normal && extractedCount > expectedCount)
+		{
+			if (!Debug.isDebugBuild)
+			{
+				return;
+			}
+			Debug.LogError(string.Format("Attempted to extract more cosmetic boxes than expected. This will not work in release versions! [Extracted: {0}, Expected: {1}]", extractedCount, expectedCount));
+		}
+		CosmeticWorldObjectUI.instance.Add(this.rarity);
+		RoundDirector.instance.CosmeticWorldObjectExtracted(this.rarity);
+	}
+
+	// Token: 0x060020B1 RID: 8369 RVA: 0x00172B6C File Offset: 0x00170D6C
+	private void ExplodingLogic()
+	{
+		if (SemiFunc.IsMasterClientOrSingleplayer())
+		{
+			if (!this.exploding && this.notValuableObject.healthCurrent <= 0)
+			{
+				if (SemiFunc.IsMultiplayer())
+				{
+					this.photonView.RPC("ExplodingSetRPC", RpcTarget.All, new object[]
+					{
+						true
+					});
+				}
+				else
+				{
+					this.ExplodingSetRPC(true, default(PhotonMessageInfo));
+				}
+				this.BlinkStart(CosmeticWorldObject.BlinkType.Exploding, true);
+				this.explodingTimer = 4f;
+			}
+			if (this.exploding)
+			{
+				if (this.notValuableObject.healthCurrent > 1)
+				{
+					if (SemiFunc.IsMultiplayer())
+					{
+						this.photonView.RPC("ExplodingSetRPC", RpcTarget.All, new object[]
+						{
+							false
+						});
+					}
+					else
+					{
+						this.ExplodingSetRPC(false, default(PhotonMessageInfo));
+					}
+				}
+				else
+				{
+					this.notValuableObject.healthCurrent = 1;
+					this.explodingTimer -= Time.deltaTime;
+					if (this.explodingTimer <= 0f)
+					{
+						this.physGrabObject.impactDetector.DestroyObject(true, false);
+					}
+				}
+			}
+		}
+		this.explodingTime += Time.deltaTime;
+		this.soundExplodingLoop.PlayLoop(this.exploding, 5f, 5f, 0.75f + this.explodingTime * 0.1f, 1f);
+	}
+
+	// Token: 0x060020B2 RID: 8370 RVA: 0x00172CBC File Offset: 0x00170EBC
+	[PunRPC]
+	private void ExplodingSetRPC(bool _exploding, PhotonMessageInfo _info = default(PhotonMessageInfo))
+	{
+		if (!SemiFunc.MasterOnlyRPC(_info))
+		{
+			return;
+		}
+		this.exploding = _exploding;
+		this.explodingTime = 0f;
+		if (this.exploding)
+		{
+			this.soundExplodingStart.Play(this.physGrabObject.centerPoint, 1f, 1f, 1f, 1f);
+			if (SemiFunc.Photosensitivity())
+			{
+				return;
+			}
+			using (List<ParticleSystem>.Enumerator enumerator = this.particlesExploding.GetEnumerator())
+			{
+				while (enumerator.MoveNext())
+				{
+					ParticleSystem particleSystem = enumerator.Current;
+					particleSystem.Play();
+				}
+				return;
+			}
+		}
+		foreach (ParticleSystem particleSystem2 in this.particlesExploding)
+		{
+			particleSystem2.Stop();
+		}
+	}
+
+	// Token: 0x060020B3 RID: 8371 RVA: 0x00172DA0 File Offset: 0x00170FA0
+	private void TutorialLogic()
+	{
+		if (!this.tutorialActive || !SemiFunc.PerSecond(5f, this))
+		{
+			return;
+		}
+		if (!this.discoverCustom.discovered)
+		{
+			return;
+		}
+		if (SemiFunc.OnScreen(this.physGrabObject.centerPoint, 0.2f, 0.2f))
+		{
+			Vector3 _direction = SemiFunc.PlayerGetLocal().localCamera.transform.position - this.physGrabObject.centerPoint;
+			if (_direction.magnitude > 8f)
+			{
+				return;
+			}
+			RaycastHit _hit;
+			if (!Physics.Raycast(this.physGrabObject.centerPoint, _direction.normalized, out _hit, _direction.magnitude, LayerMask.GetMask(new string[]
+			{
+				"Default"
+			})))
+			{
+				if (TutorialDirector.instance.TutorialSettingCheck(DataDirector.Setting.TutorialCosmeticWorldObject1, 1))
+				{
+					TutorialDirector.instance.ActivateTip("CosmeticWorldObject1", 0f, false, 7f, false);
+					TutorialDirector.instance.ScheduleTip("CosmeticWorldObject2", 7f, false, 7f, false);
+				}
+				this.tutorialActive = false;
+			}
+		}
+	}
+
+	// Token: 0x060020B4 RID: 8372 RVA: 0x00172EA8 File Offset: 0x001710A8
+	public void OnBreakDestroy()
+	{
+		switch (this.rarity)
+		{
+		case SemiFunc.Rarity.Common:
+			this.particleScriptExplosion.Spawn(this.physGrabObject.centerPoint, 0.3f, 10, 30, 1f, false, false, 1f, 0f);
+			return;
+		case SemiFunc.Rarity.Uncommon:
+			this.particleScriptExplosion.Spawn(this.physGrabObject.centerPoint, 0.5f, 20, 50, 1f, false, false, 1f, 0f);
+			return;
+		case SemiFunc.Rarity.Rare:
+			this.particleScriptExplosion.Spawn(this.physGrabObject.centerPoint, 0.75f, 30, 75, 1f, false, false, 1f, 0f);
+			return;
+		case SemiFunc.Rarity.UltraRare:
+			this.particleScriptExplosion.Spawn(this.physGrabObject.centerPoint, 1f, 40, 100, 1f, false, false, 1f, 0f);
+			return;
+		default:
+			return;
+		}
+	}
+
+	// Token: 0x040035CD RID: 13773
+	internal PhysGrabObject physGrabObject;
+
+	// Token: 0x040035CE RID: 13774
+	private NotValuableObject notValuableObject;
+
+	// Token: 0x040035CF RID: 13775
+	private PhotonView photonView;
+
+	// Token: 0x040035D0 RID: 13776
+	internal Vector3 spawnPosition;
+
+	// Token: 0x040035D1 RID: 13777
+	private RoomVolumeCheck roomVolumeCheck;
+
+	// Token: 0x040035D2 RID: 13778
+	internal ValuableVolumeDebugDisplay valuableVolumeDebugDisplay;
+
+	// Token: 0x040035D3 RID: 13779
+	private ValuableDiscoverCustom discoverCustom;
+
+	// Token: 0x040035D4 RID: 13780
+	public SemiFunc.Rarity rarity;
+
+	// Token: 0x040035D5 RID: 13781
+	internal bool inExtraction;
+
+	// Token: 0x040035D6 RID: 13782
+	public CosmeticWorldObjectHealth health;
+
+	// Token: 0x040035D7 RID: 13783
+	public Gradient healthGradient;
+
+	// Token: 0x040035D8 RID: 13784
+	private int materialColorProperty = Shader.PropertyToID("_Color");
+
+	// Token: 0x040035D9 RID: 13785
+	private int materialEmissionProperty = Shader.PropertyToID("_EmissionColor");
+
+	// Token: 0x040035DA RID: 13786
+	public SpringFloat healthAmountSpring;
+
+	// Token: 0x040035DB RID: 13787
+	private float healthAmountTarget;
+
+	// Token: 0x040035DC RID: 13788
+	public AnimationCurve healthFlashCurve;
+
+	// Token: 0x040035DD RID: 13789
+	private float healthFlashLerp;
+
+	// Token: 0x040035DE RID: 13790
+	private float healTimer;
+
+	// Token: 0x040035DF RID: 13791
+	private PhysGrabObjectGrabArea grabArea;
+
+	// Token: 0x040035E0 RID: 13792
+	private bool healButtonState;
+
+	// Token: 0x040035E1 RID: 13793
+	public MeshRenderer blinkRenderer;
+
+	// Token: 0x040035E2 RID: 13794
+	public AnimationCurve blinkCurve;
+
+	// Token: 0x040035E3 RID: 13795
+	private Color blinkMaterialColor;
+
+	// Token: 0x040035E4 RID: 13796
+	private float blinkMaterialColorLerp;
+
+	// Token: 0x040035E5 RID: 13797
+	public List<CosmeticWorldObject.BlinkClass> blinkSetups;
+
+	// Token: 0x040035E6 RID: 13798
+	private Material blinkMaterial;
+
+	// Token: 0x040035E7 RID: 13799
+	private Color blinkMaterialDefault;
+
+	// Token: 0x040035E8 RID: 13800
+	private CosmeticWorldObject.BlinkType blinkType;
+
+	// Token: 0x040035E9 RID: 13801
+	private CosmeticWorldObject.BlinkClass blinkClass;
+
+	// Token: 0x040035EA RID: 13802
+	private bool blinking;
+
+	// Token: 0x040035EB RID: 13803
+	private bool blinkState;
+
+	// Token: 0x040035EC RID: 13804
+	private int blinkCount;
+
+	// Token: 0x040035ED RID: 13805
+	private float blinkTimer;
+
+	// Token: 0x040035EE RID: 13806
+	private bool exploding;
+
+	// Token: 0x040035EF RID: 13807
+	private float explodingTime;
+
+	// Token: 0x040035F0 RID: 13808
+	private float explodingTimer;
+
+	// Token: 0x040035F1 RID: 13809
+	[Space]
+	public SpringQuaternion ringRotationSpring;
+
+	// Token: 0x040035F2 RID: 13810
+	private Quaternion ringRotationTarget = Quaternion.identity;
+
+	// Token: 0x040035F3 RID: 13811
+	private Quaternion ringRotationTargetSpring = Quaternion.identity;
+
+	// Token: 0x040035F4 RID: 13812
+	private float ringRotationTargetCooldown;
+
+	// Token: 0x040035F5 RID: 13813
+	public SpringFloat buttonSpring;
+
+	// Token: 0x040035F6 RID: 13814
+	public Sound soundRingMove;
+
+	// Token: 0x040035F7 RID: 13815
+	public Sound soundButtonPress;
+
+	// Token: 0x040035F8 RID: 13816
+	public Sound soundButtonRelease;
+
+	// Token: 0x040035F9 RID: 13817
+	[Space]
+	public Sound soundExplodingStart;
+
+	// Token: 0x040035FA RID: 13818
+	public Sound soundExplodingLoop;
+
+	// Token: 0x040035FB RID: 13819
+	public List<ParticleSystem> particlesExploding;
+
+	// Token: 0x040035FC RID: 13820
+	private bool tutorialActive;
+
+	// Token: 0x040035FD RID: 13821
+	private ParticleScriptExplosion particleScriptExplosion;
+
+	// Token: 0x02000349 RID: 841
+	public enum BlinkType
+	{
+		// Token: 0x040035FF RID: 13823
+		None,
+		// Token: 0x04003600 RID: 13824
+		HealthHigh,
+		// Token: 0x04003601 RID: 13825
+		HealthMedium,
+		// Token: 0x04003602 RID: 13826
+		HealthLow,
+		// Token: 0x04003603 RID: 13827
+		Extraction,
+		// Token: 0x04003604 RID: 13828
+		Healed,
+		// Token: 0x04003605 RID: 13829
+		Exploding
+	}
+
+	// Token: 0x0200034A RID: 842
+	[Serializable]
+	public class BlinkClass
+	{
+		// Token: 0x04003606 RID: 13830
+		public CosmeticWorldObject.BlinkType type;
+
+		// Token: 0x04003607 RID: 13831
+		[Space]
+		public bool soundPlayOnce;
+
+		// Token: 0x04003608 RID: 13832
+		public Sound sound;
+
+		// Token: 0x04003609 RID: 13833
+		[Space]
+		public int blinkCount;
+
+		// Token: 0x0400360A RID: 13834
+		[Space]
+		public float blinkIntervalOn;
+
+		// Token: 0x0400360B RID: 13835
+		public float blinkIntervalOff;
+	}
+}

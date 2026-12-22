@@ -1,0 +1,459 @@
+using System;
+using System.Collections;
+using System.Collections.Generic;
+using Photon.Pun;
+using UnityEngine;
+
+// Token: 0x0200065B RID: 1627
+public class RoundDirector : MonoBehaviour
+{
+	// Token: 0x06003AB9 RID: 15033 RVA: 0x00260FA1 File Offset: 0x0025F1A1
+	[RuntimeInitializeOnLoadMethod(RuntimeInitializeLoadType.SubsystemRegistration)]
+	private static void RuntimeInitializeOnLoad()
+	{
+		RoundDirector.instance = null;
+	}
+
+	// Token: 0x06003ABA RID: 15034 RVA: 0x00260FA9 File Offset: 0x0025F1A9
+	private void Awake()
+	{
+		RoundDirector.instance = this;
+		this.physGrabObjects = new List<PhysGrabObject>();
+	}
+
+	// Token: 0x06003ABB RID: 15035 RVA: 0x00260FBC File Offset: 0x0025F1BC
+	private IEnumerator StartRound()
+	{
+		while (!LevelGenerator.Instance.Generated && this.haulGoalMax == 0)
+		{
+			yield return new WaitForSeconds(0.5f);
+		}
+		yield return new WaitForSeconds(0.1f);
+		if (GameManager.instance.gameMode == 0 || PhotonNetwork.IsMasterClient)
+		{
+			float _haulGoal = (float)this.haulGoalMax * 0.7f;
+			if (SemiFunc.RunGetDifficultyMultiplier2() > 0f)
+			{
+				_haulGoal *= this.haulGoalCurve2.Evaluate(SemiFunc.RunGetDifficultyMultiplier2());
+			}
+			else
+			{
+				_haulGoal *= this.haulGoalCurve1.Evaluate(SemiFunc.RunGetDifficultyMultiplier1());
+			}
+			if (this.debugLowHaul || SemiFunc.RunIsTutorial() || SemiFunc.RunIsRecording())
+			{
+				_haulGoal = (float)(1000 * this.extractionPoints);
+			}
+			this.StartRoundLogic((int)_haulGoal);
+			if (GameManager.instance.gameMode == 1)
+			{
+				this.photonView.RPC("StartRoundRPC", RpcTarget.All, new object[]
+				{
+					this.haulGoal
+				});
+			}
+		}
+		this.extractionPointsFetched = true;
+		yield break;
+	}
+
+	// Token: 0x06003ABC RID: 15036 RVA: 0x00260FCB File Offset: 0x0025F1CB
+	private void StartRoundLogic(int value)
+	{
+		this.currentHaul = 0;
+		this.currentHaulMax = 0;
+		this.deadPlayers = 0;
+		this.haulGoal = value;
+	}
+
+	// Token: 0x06003ABD RID: 15037 RVA: 0x00260FE9 File Offset: 0x0025F1E9
+	[PunRPC]
+	private void StartRoundRPC(int value, PhotonMessageInfo _info = default(PhotonMessageInfo))
+	{
+		if (!SemiFunc.MasterOnlyRPC(_info))
+		{
+			return;
+		}
+		this.StartRoundLogic(value);
+	}
+
+	// Token: 0x06003ABE RID: 15038 RVA: 0x00260FFB File Offset: 0x0025F1FB
+	private void Start()
+	{
+		this.photonView = base.GetComponent<PhotonView>();
+		this.photonView.TransferOwnership(PhotonNetwork.MasterClient);
+		this.extractionPointsFetched = false;
+		base.StartCoroutine(this.StartRound());
+	}
+
+	// Token: 0x06003ABF RID: 15039 RVA: 0x0026102D File Offset: 0x0025F22D
+	public void PhysGrabObjectAdd(PhysGrabObject _physGrabObject)
+	{
+		if (this.physGrabObjects.Contains(_physGrabObject))
+		{
+			return;
+		}
+		this.physGrabObjects.Add(_physGrabObject);
+	}
+
+	// Token: 0x06003AC0 RID: 15040 RVA: 0x0026104A File Offset: 0x0025F24A
+	public void PhysGrabObjectRemove(PhysGrabObject _physGrabObject)
+	{
+		if (!this.physGrabObjects.Contains(_physGrabObject))
+		{
+			return;
+		}
+		this.physGrabObjects.Remove(_physGrabObject);
+	}
+
+	// Token: 0x06003AC1 RID: 15041 RVA: 0x00261068 File Offset: 0x0025F268
+	private void Update()
+	{
+		int _rewardCredit = this.extractionPointCurrent ? this.extractionPointCurrent.HalloweenRewardCredit() : 0;
+		this.currentHaul = _rewardCredit;
+		this.currentHaulMax = _rewardCredit;
+		if (this.dollarHaulList.Count > 0)
+		{
+			for (int i = this.dollarHaulList.Count - 1; i >= 0; i--)
+			{
+				GameObject dollar = this.dollarHaulList[i];
+				if (!dollar)
+				{
+					this.dollarHaulList.RemoveAt(i);
+				}
+				else
+				{
+					this.currentHaul += (int)dollar.GetComponent<ValuableObject>().dollarValueCurrent;
+					this.currentHaulMax += (int)dollar.GetComponent<ValuableObject>().dollarValueOriginal;
+				}
+			}
+		}
+		if (this.valuableBoxHaulList.Count > 0)
+		{
+			for (int j = this.valuableBoxHaulList.Count - 1; j >= 0; j--)
+			{
+				ItemValuableBox _box = this.valuableBoxHaulList[j];
+				if (!_box)
+				{
+					this.valuableBoxHaulList.RemoveAt(j);
+				}
+				else
+				{
+					this.currentHaul += (int)_box.CurrentValue;
+				}
+			}
+		}
+	}
+
+	// Token: 0x06003AC2 RID: 15042 RVA: 0x0026117A File Offset: 0x0025F37A
+	public void RequestExtractionPointActivation(int photonViewID)
+	{
+		if (SemiFunc.IsMultiplayer())
+		{
+			this.photonView.RPC("RequestExtractionPointActivationRPC", RpcTarget.MasterClient, new object[]
+			{
+				photonViewID
+			});
+			return;
+		}
+		this.RequestExtractionPointActivationRPC(photonViewID);
+	}
+
+	// Token: 0x06003AC3 RID: 15043 RVA: 0x002611AB File Offset: 0x0025F3AB
+	[PunRPC]
+	public void RequestExtractionPointActivationRPC(int photonViewID)
+	{
+		if (!this.extractionPointActive && SemiFunc.IsMasterClientOrSingleplayer())
+		{
+			this.extractionPointActive = true;
+			this.photonView.RPC("ExtractionPointActivateRPC", RpcTarget.All, new object[]
+			{
+				photonViewID
+			});
+		}
+	}
+
+	// Token: 0x06003AC4 RID: 15044 RVA: 0x002611E3 File Offset: 0x0025F3E3
+	public void ExtractionPointActivate(int photonViewID)
+	{
+		if (this.extractionPointActive)
+		{
+			return;
+		}
+		if (PhotonNetwork.IsMasterClient)
+		{
+			this.photonView.RPC("ExtractionPointActivateRPC", RpcTarget.All, new object[]
+			{
+				photonViewID
+			});
+		}
+	}
+
+	// Token: 0x06003AC5 RID: 15045 RVA: 0x00261218 File Offset: 0x0025F418
+	[PunRPC]
+	public void ExtractionPointActivateRPC(int photonViewID, PhotonMessageInfo _info = default(PhotonMessageInfo))
+	{
+		if (!SemiFunc.MasterOnlyRPC(_info))
+		{
+			return;
+		}
+		this.extractionPointDeductionDone = false;
+		this.extractionPointActive = true;
+		PhotonView photonView = PhotonView.Find(photonViewID);
+		GameObject _extractionPoint = (photonView != null) ? photonView.gameObject : null;
+		if (!_extractionPoint)
+		{
+			return;
+		}
+		this.extractionPointCurrent = _extractionPoint.GetComponent<ExtractionPoint>();
+		this.extractionPointCurrent.ButtonPress();
+		this.ExtractionPointsLock(_extractionPoint);
+	}
+
+	// Token: 0x06003AC6 RID: 15046 RVA: 0x00261278 File Offset: 0x0025F478
+	public void ExtractionPointsLock(GameObject _exceptMe)
+	{
+		foreach (GameObject _extractionPoint in this.extractionPointList)
+		{
+			if (!(_extractionPoint == _exceptMe))
+			{
+				_extractionPoint.GetComponent<ExtractionPoint>().UpdateLock(true);
+			}
+		}
+	}
+
+	// Token: 0x06003AC7 RID: 15047 RVA: 0x002612DC File Offset: 0x0025F4DC
+	public void ExtractionCompleted()
+	{
+		this.extractionPointsCompleted++;
+		if (this.extractionPointsCompleted < this.extractionPoints && SemiFunc.RunIsLevel() && TutorialDirector.instance.TutorialSettingCheck(DataDirector.Setting.TutorialMultipleExtractions, 1))
+		{
+			TutorialDirector.instance.ActivateTip("Multiple Extractions", 2f, false, -1f, true);
+		}
+	}
+
+	// Token: 0x06003AC8 RID: 15048 RVA: 0x00261338 File Offset: 0x0025F538
+	public void ExtractionCompletedAllCheck()
+	{
+		if (SemiFunc.RunIsShop())
+		{
+			return;
+		}
+		if (this.extractionPointsCompleted >= this.extractionPoints - 1 && SemiFunc.IsMasterClientOrSingleplayer())
+		{
+			if (SemiFunc.IsMultiplayer())
+			{
+				this.photonView.RPC("ExtractionCompletedAllRPC", RpcTarget.All, Array.Empty<object>());
+				return;
+			}
+			this.ExtractionCompletedAllRPC(default(PhotonMessageInfo));
+		}
+	}
+
+	// Token: 0x06003AC9 RID: 15049 RVA: 0x00261391 File Offset: 0x0025F591
+	public void CosmeticWorldObjectExtracted(SemiFunc.Rarity _rarity)
+	{
+		this.cosmeticWorldObjectsExtracted.Add(_rarity);
+	}
+
+	// Token: 0x06003ACA RID: 15050 RVA: 0x002613A0 File Offset: 0x0025F5A0
+	public void ExtractionPointsUnlock()
+	{
+		if (SemiFunc.IsMultiplayer())
+		{
+			if (SemiFunc.IsMasterClient())
+			{
+				this.photonView.RPC("ExtractionPointsUnlockRPC", RpcTarget.All, Array.Empty<object>());
+				return;
+			}
+		}
+		else
+		{
+			this.ExtractionPointsUnlockRPC(default(PhotonMessageInfo));
+		}
+	}
+
+	// Token: 0x06003ACB RID: 15051 RVA: 0x002613E4 File Offset: 0x0025F5E4
+	[PunRPC]
+	public void ExtractionPointsUnlockRPC(PhotonMessageInfo _info = default(PhotonMessageInfo))
+	{
+		if (!SemiFunc.MasterOnlyRPC(_info))
+		{
+			return;
+		}
+		foreach (GameObject gameObject in this.extractionPointList)
+		{
+			gameObject.GetComponent<ExtractionPoint>().UpdateLock(false);
+		}
+		this.extractionPointCurrent = null;
+	}
+
+	// Token: 0x06003ACC RID: 15052 RVA: 0x0026144C File Offset: 0x0025F64C
+	public void HaulCheck()
+	{
+		this.currentHaul = (this.extractionPointCurrent ? this.extractionPointCurrent.HalloweenRewardCredit() : 0);
+		List<GameObject> itemsToRemove = new List<GameObject>();
+		foreach (GameObject valuable in this.dollarHaulList)
+		{
+			if (!valuable)
+			{
+				itemsToRemove.Add(valuable);
+			}
+			else
+			{
+				ValuableObject valuableObject = valuable.GetComponent<ValuableObject>();
+				if (valuableObject)
+				{
+					valuableObject.roomVolumeCheck.CheckSet();
+					if (!valuableObject.roomVolumeCheck.inExtractionPoint)
+					{
+						itemsToRemove.Add(valuable);
+					}
+					else
+					{
+						this.currentHaul += (int)valuableObject.dollarValueCurrent;
+						valuableObject.committedToExtraction = true;
+					}
+				}
+			}
+		}
+		foreach (GameObject item in itemsToRemove)
+		{
+			this.dollarHaulList.Remove(item);
+		}
+		for (int i = this.valuableBoxHaulList.Count - 1; i >= 0; i--)
+		{
+			ItemValuableBox _box = this.valuableBoxHaulList[i];
+			if (!_box)
+			{
+				this.valuableBoxHaulList.RemoveAt(i);
+			}
+			else
+			{
+				this.currentHaul += (int)_box.CurrentValue;
+			}
+		}
+	}
+
+	// Token: 0x06003ACD RID: 15053 RVA: 0x002615B8 File Offset: 0x0025F7B8
+	[PunRPC]
+	private void ExtractionCompletedAllRPC(PhotonMessageInfo _info = default(PhotonMessageInfo))
+	{
+		if (!SemiFunc.MasterOnlyRPC(_info))
+		{
+			return;
+		}
+		this.allExtractionPointsCompleted = true;
+		AudioScare.instance.PlayImpact();
+		this.lightsTurnOffSound.Play(base.transform.position, 1f, 1f, 1f, 1f);
+		GameDirector.instance.CameraShake.Shake(3f, 1f);
+		GameDirector.instance.CameraImpact.Shake(5f, 0.1f);
+		if (SemiFunc.RunIsLevel() && TutorialDirector.instance.TutorialSettingCheck(DataDirector.Setting.TutorialFinalExtraction, 1))
+		{
+			TutorialDirector.instance.ActivateTip("Final Extraction", 0.5f, false, -1f, true);
+		}
+	}
+
+	// Token: 0x06003ACE RID: 15054 RVA: 0x00261670 File Offset: 0x0025F870
+	public void OnPhotonSerializeView(PhotonStream stream, PhotonMessageInfo info)
+	{
+		if (!SemiFunc.MasterOnlyRPC(info))
+		{
+			return;
+		}
+		if (stream.IsWriting)
+		{
+			stream.SendNext(this.currentHaul);
+			stream.SendNext(this.haulGoal);
+			return;
+		}
+		this.currentHaul = (int)stream.ReceiveNext();
+		this.haulGoal = (int)stream.ReceiveNext();
+	}
+
+	// Token: 0x04005ECA RID: 24266
+	private PhotonView photonView;
+
+	// Token: 0x04005ECB RID: 24267
+	public AnimationCurve haulGoalCurve1;
+
+	// Token: 0x04005ECC RID: 24268
+	public AnimationCurve haulGoalCurve2;
+
+	// Token: 0x04005ECD RID: 24269
+	internal bool debugLowHaul;
+
+	// Token: 0x04005ECE RID: 24270
+	internal bool debugInfiniteBattery;
+
+	// Token: 0x04005ECF RID: 24271
+	internal int currentHaul;
+
+	// Token: 0x04005ED0 RID: 24272
+	internal int totalHaul;
+
+	// Token: 0x04005ED1 RID: 24273
+	internal int currentHaulMax;
+
+	// Token: 0x04005ED2 RID: 24274
+	internal int haulGoal;
+
+	// Token: 0x04005ED3 RID: 24275
+	internal int haulGoalMax;
+
+	// Token: 0x04005ED4 RID: 24276
+	internal int deadPlayers;
+
+	// Token: 0x04005ED5 RID: 24277
+	internal int extractionPoints;
+
+	// Token: 0x04005ED6 RID: 24278
+	internal int extractionPointSurplus;
+
+	// Token: 0x04005ED7 RID: 24279
+	internal int extractionPointsCompleted;
+
+	// Token: 0x04005ED8 RID: 24280
+	internal int extractionHaulGoal;
+
+	// Token: 0x04005ED9 RID: 24281
+	internal bool extractionPointActive;
+
+	// Token: 0x04005EDA RID: 24282
+	internal List<GameObject> extractionPointList = new List<GameObject>();
+
+	// Token: 0x04005EDB RID: 24283
+	internal ExtractionPoint extractionPointCurrent;
+
+	// Token: 0x04005EDC RID: 24284
+	internal bool extractionPointsFetched;
+
+	// Token: 0x04005EDD RID: 24285
+	[HideInInspector]
+	public bool extractionPointDeductionDone;
+
+	// Token: 0x04005EDE RID: 24286
+	internal bool allExtractionPointsCompleted;
+
+	// Token: 0x04005EDF RID: 24287
+	public static RoundDirector instance;
+
+	// Token: 0x04005EE0 RID: 24288
+	internal List<PhysGrabObject> physGrabObjects;
+
+	// Token: 0x04005EE1 RID: 24289
+	public List<GameObject> dollarHaulList = new List<GameObject>();
+
+	// Token: 0x04005EE2 RID: 24290
+	public List<ItemValuableBox> valuableBoxHaulList = new List<ItemValuableBox>();
+
+	// Token: 0x04005EE3 RID: 24291
+	public List<CosmeticWorldObject> cosmeticWorldObjects = new List<CosmeticWorldObject>();
+
+	// Token: 0x04005EE4 RID: 24292
+	internal List<SemiFunc.Rarity> cosmeticWorldObjectsExtracted = new List<SemiFunc.Rarity>();
+
+	// Token: 0x04005EE5 RID: 24293
+	[Space]
+	public Sound lightsTurnOffSound;
+}
