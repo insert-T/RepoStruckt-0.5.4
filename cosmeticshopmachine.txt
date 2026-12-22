@@ -1,0 +1,1212 @@
+using System;
+using System.Collections.Generic;
+using Photon.Pun;
+using TMPro;
+using UnityEngine;
+
+// Token: 0x02000244 RID: 580
+public class CosmeticShopMachine : MonoBehaviour
+{
+	// Token: 0x060017AE RID: 6062 RVA: 0x0011970C File Offset: 0x0011790C
+	[RuntimeInitializeOnLoadMethod(RuntimeInitializeLoadType.SubsystemRegistration)]
+	private static void RuntimeInitializeOnLoad()
+	{
+		CosmeticShopMachine.instance = null;
+	}
+
+	// Token: 0x060017AF RID: 6063 RVA: 0x00119714 File Offset: 0x00117914
+	private void Awake()
+	{
+		CosmeticShopMachine.instance = this;
+		this.photonView = base.GetComponent<PhotonView>();
+		this.infoTextTrigger = base.GetComponentInChildren<InfoTextTrigger>();
+		if (!Application.isEditor)
+		{
+			this.debugCosmetic = false;
+		}
+	}
+
+	// Token: 0x060017B0 RID: 6064 RVA: 0x00119744 File Offset: 0x00117944
+	private void Update()
+	{
+		this.StateMachine();
+		this.InfoTextTriggerLogic();
+		this.ScreenBaseIconAnimation();
+		this.ScreenCurrencyIconAnimation();
+		this.ScreenCosmeticAnimation();
+		this.InteractingPlayerLogic();
+		this.ScreenSpinLogic();
+		if (this.hideTokenUITimer > 0f)
+		{
+			this.hideTokenUITimer -= Time.deltaTime;
+			return;
+		}
+		if (GameDirector.instance.currentState < GameDirector.gameState.Result || ResultScreenUI.instance.stateCurrent < ResultScreenUI.State.FadeOut)
+		{
+			CosmeticTokenUI.instance.Show();
+		}
+	}
+
+	// Token: 0x060017B1 RID: 6065 RVA: 0x001197BF File Offset: 0x001179BF
+	private void FixedUpdate()
+	{
+		this.InteractingPlayerLogicFixed();
+	}
+
+	// Token: 0x060017B2 RID: 6066 RVA: 0x001197C8 File Offset: 0x001179C8
+	private void StateIdle()
+	{
+		if (this.stateImpulse)
+		{
+			this.stateImpulse = false;
+			this.stateTimer = 1f;
+			this.interactingPlayer = null;
+			this.interactingPlayerStuck = false;
+			this.interactingPlayerStuckTimer = 0f;
+		}
+		this.stateTimer -= Time.deltaTime;
+		if (this.infoTextTrigger.active && this.stateTimer <= 0f && SemiFunc.InputDown(InputKey.Interact) && MetaManager.instance.cosmeticTokens.Count > 0)
+		{
+			this.stateTimer = 1f;
+			this.Interact();
+		}
+	}
+
+	// Token: 0x060017B3 RID: 6067 RVA: 0x00119860 File Offset: 0x00117A60
+	private void StateInteract()
+	{
+		if (this.stateImpulse)
+		{
+			this.stateImpulse = false;
+			if (this.interactingPlayer == SemiFunc.PlayerGetLocal())
+			{
+				CosmeticTokenUI.instance.Setup();
+				int _lastIndex = CosmeticTokenUI.instance.tokenObjects.Count - 1;
+				if (_lastIndex >= 0)
+				{
+					if (CosmeticTokenUI.instance.tokenObjects[_lastIndex])
+					{
+						Object.Destroy(CosmeticTokenUI.instance.tokenObjects[_lastIndex].gameObject);
+					}
+					CosmeticTokenUI.instance.tokenObjects.RemoveAt(_lastIndex);
+					CosmeticTokenUI.instance.RemovedToken();
+				}
+				CameraJump.instance.Land();
+				this.interactingPlayer.Land();
+			}
+			if (this.interactingPlayer)
+			{
+				this.interactingPlayer.playerAvatarVisuals.animFallingOverrideSet = true;
+			}
+			this.stateTimer = 0.1f;
+		}
+		if (SemiFunc.IsMasterClientOrSingleplayer())
+		{
+			this.stateTimer -= Time.deltaTime;
+			if (this.stateTimer <= 0f)
+			{
+				this.UpdateState(CosmeticShopMachine.State.FetchReward);
+			}
+		}
+	}
+
+	// Token: 0x060017B4 RID: 6068 RVA: 0x0011996C File Offset: 0x00117B6C
+	private void StateFetchReward()
+	{
+		if (this.stateImpulse)
+		{
+			this.stateImpulse = false;
+			if (this.interactingPlayer == SemiFunc.PlayerGetLocal())
+			{
+				int _rewardIndex = -1;
+				CosmeticAsset _reward = MetaManager.instance.CosmeticLockedGet(this.interactingRarity);
+				if (_reward)
+				{
+					_rewardIndex = MetaManager.instance.cosmeticAssets.IndexOf(_reward);
+				}
+				if (SemiFunc.IsMultiplayer())
+				{
+					this.photonView.RPC("RewardFetchClientRPC", RpcTarget.MasterClient, new object[]
+					{
+						_rewardIndex
+					});
+					return;
+				}
+				this.RewardFetchClientRPC(_rewardIndex, default(PhotonMessageInfo));
+			}
+		}
+	}
+
+	// Token: 0x060017B5 RID: 6069 RVA: 0x00119A00 File Offset: 0x00117C00
+	private void StateFetchRewardDone()
+	{
+		if (this.stateImpulse)
+		{
+			this.stateImpulse = false;
+			this.stateTimer = 0.1f;
+		}
+		if (SemiFunc.IsMasterClientOrSingleplayer() && this.animator.tokenIntroDone)
+		{
+			this.stateTimer -= Time.deltaTime;
+			this.UpdateState(CosmeticShopMachine.State.TokenOutro);
+		}
+	}
+
+	// Token: 0x060017B6 RID: 6070 RVA: 0x00119A54 File Offset: 0x00117C54
+	private void StateTokenOutro()
+	{
+		if (this.stateImpulse)
+		{
+			this.stateImpulse = false;
+			this.stateTimer = 1f;
+		}
+		if (SemiFunc.IsMasterClientOrSingleplayer())
+		{
+			this.stateTimer -= Time.deltaTime;
+			if (this.stateTimer <= 0f)
+			{
+				if (this.interactingReward <= -1)
+				{
+					this.UpdateState(CosmeticShopMachine.State.RewardCurrencyIntro);
+					return;
+				}
+				this.UpdateState(CosmeticShopMachine.State.RewardCosmeticIntro);
+			}
+		}
+	}
+
+	// Token: 0x060017B7 RID: 6071 RVA: 0x00119ABC File Offset: 0x00117CBC
+	private void StateRewardCurrencyIntro()
+	{
+		if (this.stateImpulse)
+		{
+			this.stateImpulse = false;
+			this.stateTimer = 1f;
+		}
+		if (SemiFunc.IsMasterClientOrSingleplayer())
+		{
+			this.stateTimer -= Time.deltaTime;
+			if (this.stateTimer <= 0f)
+			{
+				this.UpdateState(CosmeticShopMachine.State.RewardCurrency);
+			}
+		}
+	}
+
+	// Token: 0x060017B8 RID: 6072 RVA: 0x00119B10 File Offset: 0x00117D10
+	private void StateRewardCurrency()
+	{
+		if (this.stateImpulse)
+		{
+			this.stateImpulse = false;
+			this.screenCurrencyParticles.SetActive(true);
+			this.animator.EventScreenCurrencyReward();
+			this.RewardSet();
+			int _currencyReward = 0;
+			switch (this.interactingRarity)
+			{
+			case SemiFunc.Rarity.Common:
+				_currencyReward = 2;
+				break;
+			case SemiFunc.Rarity.Uncommon:
+				_currencyReward = 4;
+				break;
+			case SemiFunc.Rarity.Rare:
+				_currencyReward = 8;
+				break;
+			case SemiFunc.Rarity.UltraRare:
+				_currencyReward = 15;
+				break;
+			}
+			if (SemiFunc.IsMasterClientOrSingleplayer())
+			{
+				SemiFunc.StatSetRunCurrency(SemiFunc.StatGetRunCurrency() + _currencyReward);
+				if (RoundDirector.instance.extractionPointCurrent)
+				{
+					RoundDirector.instance.extractionPointCurrent.UpdateHaulTextShop();
+				}
+				CurrencyUI.instance.FetchCurrency();
+			}
+			ShopIncreaseUI.instance.ShowIncrease(_currencyReward, 3f);
+			this.stateTimer = 1f;
+		}
+		if (SemiFunc.IsMasterClientOrSingleplayer())
+		{
+			this.stateTimer -= Time.deltaTime;
+			if (this.stateTimer <= 0f)
+			{
+				this.UpdateState(CosmeticShopMachine.State.RewardCurrencyOutro);
+			}
+		}
+	}
+
+	// Token: 0x060017B9 RID: 6073 RVA: 0x00119C04 File Offset: 0x00117E04
+	private void StateRewardCurrencyOutro()
+	{
+		if (this.stateImpulse)
+		{
+			this.stateImpulse = false;
+			this.stateTimer = 0.5f;
+		}
+		if (SemiFunc.IsMasterClientOrSingleplayer())
+		{
+			this.stateTimer -= Time.deltaTime;
+			if (this.stateTimer <= 0f)
+			{
+				this.UpdateState(CosmeticShopMachine.State.Idle);
+			}
+		}
+	}
+
+	// Token: 0x060017BA RID: 6074 RVA: 0x00119C58 File Offset: 0x00117E58
+	private void StateRewardCosmeticIntro()
+	{
+		if (this.stateImpulse)
+		{
+			this.stateImpulse = false;
+			this.animator.EventScreenCosmeticIntro();
+			if (this.interactingReward >= 0 && this.interactingReward < MetaManager.instance.cosmeticAssets.Count)
+			{
+				this.interactingCosmeticAsset = MetaManager.instance.cosmeticAssets[this.interactingReward];
+			}
+			else
+			{
+				this.interactingCosmeticAsset = null;
+			}
+			if (this.interactingCosmeticAsset)
+			{
+				this.RewardSet();
+				List<int> _cosmetics = new List<int>();
+				int[] _colors = new int[MetaManager.instance.colorsEquipped.Length];
+				int _colorIndex = 0;
+				if (this.interactingCosmeticAsset.defaultColor)
+				{
+					_colorIndex = MetaManager.instance.colors.FindIndex((SemiColor x) => x.color == this.interactingCosmeticAsset.defaultColor.color);
+					if (_colorIndex == -1)
+					{
+						_colorIndex = 0;
+					}
+				}
+				_cosmetics.Add(this.interactingReward);
+				_colors[(int)this.interactingCosmeticAsset.type] = _colorIndex;
+				this.playerAvatarMenu.playerCosmetics.SetupCosmetics(false, true, _cosmetics);
+				this.playerAvatarMenu.playerCosmetics.SetupColors(false, _colors);
+				this.playerAvatarMenu.playerVisuals.playerAvatarRightArm.grabberTransform.gameObject.SetActive(true);
+				foreach (PlayerMaterial playerMaterial in this.playerAvatarMenu.playerCosmetics.playerMaterials)
+				{
+					playerMaterial.gameObject.layer = LayerMask.NameToLayer("DirtFinderMap");
+				}
+				CosmeticTypeAsset _typeAsset = MetaManager.instance.cosmeticTypeAssets.Find((CosmeticTypeAsset x) => x.type == this.interactingCosmeticAsset.type);
+				foreach (TextMeshPro _text in this.screenCosmeticTexts)
+				{
+					if (_typeAsset.localizedName)
+					{
+						_text.text = (_typeAsset.localizedName.GetLocalizedString(null) ?? _typeAsset.typeName);
+					}
+					else
+					{
+						Debug.LogError("Cosmetic type localized name not found for: " + _typeAsset.name);
+						_text.text = _typeAsset.typeName;
+					}
+				}
+				if (this.screenCosmeticTextsNewLocalizedAsset)
+				{
+					string _localizedString = this.screenCosmeticTextsNewLocalizedAsset.GetLocalizedString(null);
+					foreach (TextMeshPro textMeshPro in this.screenCosmeticTextsNew)
+					{
+						textMeshPro.text = _localizedString;
+					}
+				}
+			}
+			this.PlayerSpinSet(0.5f);
+			this.stateTimer = 1.5f;
+		}
+		if (this.interactingCosmeticAsset && this.interactingCosmeticAsset.type == SemiFunc.CosmeticType.GrabberMesh)
+		{
+			this.playerAvatarMenu.playerVisuals.playerAvatarRightArm.GrabberPoseOverride(0.1f);
+		}
+		if (SemiFunc.IsMasterClientOrSingleplayer())
+		{
+			this.stateTimer -= Time.deltaTime;
+			if (this.stateTimer <= 0f)
+			{
+				this.UpdateState(CosmeticShopMachine.State.RewardCosmeticConfetti);
+			}
+		}
+	}
+
+	// Token: 0x060017BB RID: 6075 RVA: 0x00119F64 File Offset: 0x00118164
+	private void StateRewardCosmeticConfetti()
+	{
+		if (this.stateImpulse)
+		{
+			this.stateImpulse = false;
+			this.animator.EventScreenCosmeticReward();
+			this.stateTimer = 1.5f;
+		}
+		if (this.interactingCosmeticAsset && this.interactingCosmeticAsset.type == SemiFunc.CosmeticType.GrabberMesh)
+		{
+			this.playerAvatarMenu.playerVisuals.playerAvatarRightArm.GrabberPoseOverride(0.1f);
+		}
+		if (SemiFunc.IsMasterClientOrSingleplayer())
+		{
+			this.stateTimer -= Time.deltaTime;
+			if (this.stateTimer <= 0f)
+			{
+				this.UpdateState(CosmeticShopMachine.State.RewardCosmeticFrame);
+			}
+		}
+	}
+
+	// Token: 0x060017BC RID: 6076 RVA: 0x00119FFC File Offset: 0x001181FC
+	private void StateRewardCosmeticFrame()
+	{
+		if (this.stateImpulse)
+		{
+			this.stateImpulse = false;
+			this.animator.EventScreenCosmeticFrameIntro();
+			this.playerPoseCurrent = null;
+			foreach (CosmeticShopMachine.PlayerPose _pose in this.playerPoses)
+			{
+				if (this.interactingCosmeticAsset && _pose.cosmeticTypes.Contains(this.interactingCosmeticAsset.type))
+				{
+					this.playerPoseCurrent = _pose;
+					break;
+				}
+			}
+			if (this.interactingCosmeticAsset && this.playerPoseCurrent == null)
+			{
+				Debug.LogError("Missing Player Pose for Cosmetic Type: " + this.interactingCosmeticAsset.type.ToString());
+			}
+			this.stateTimer = 2f;
+		}
+		if (this.interactingCosmeticAsset)
+		{
+			if (this.interactingCosmeticAsset.type == SemiFunc.CosmeticType.GrabberMesh)
+			{
+				this.playerAvatarMenu.playerVisuals.playerAvatarRightArm.GrabberPoseOverride(0.1f);
+			}
+			else if (this.interactingCosmeticAsset.type == SemiFunc.CosmeticType.EyeLidLeftMesh || this.interactingCosmeticAsset.type == SemiFunc.CosmeticType.EyeLidRightMesh)
+			{
+				this.playerAvatarMenu.playerExpression.OverrideExpressionSet(3, 100f);
+			}
+		}
+		if (SemiFunc.IsMasterClientOrSingleplayer())
+		{
+			this.stateTimer -= Time.deltaTime;
+			if (this.stateTimer <= 0f)
+			{
+				this.UpdateState(CosmeticShopMachine.State.RewardCosmeticFrameOutro);
+			}
+		}
+	}
+
+	// Token: 0x060017BD RID: 6077 RVA: 0x0011A17C File Offset: 0x0011837C
+	private void StateRewardCosmeticFrameOutro()
+	{
+		if (this.stateImpulse)
+		{
+			this.stateImpulse = false;
+			this.animator.EventScreenCosmeticFrameOutro();
+			this.PlayerSpinSet(1.5f);
+			this.stateTimer = 1f;
+		}
+		if (SemiFunc.IsMasterClientOrSingleplayer())
+		{
+			this.stateTimer -= Time.deltaTime;
+			if (this.stateTimer <= 0f)
+			{
+				this.UpdateState(CosmeticShopMachine.State.RewardCosmeticOutro);
+			}
+		}
+	}
+
+	// Token: 0x060017BE RID: 6078 RVA: 0x0011A1E8 File Offset: 0x001183E8
+	private void StateRewardCosmeticOutro()
+	{
+		if (this.stateImpulse)
+		{
+			this.animator.EventScreenCosmeticOutro();
+			this.stateImpulse = false;
+			this.stateTimer = 0.5f;
+		}
+		if (SemiFunc.IsMasterClientOrSingleplayer())
+		{
+			this.stateTimer -= Time.deltaTime;
+			if (this.stateTimer <= 0f)
+			{
+				this.UpdateState(CosmeticShopMachine.State.Idle);
+			}
+		}
+	}
+
+	// Token: 0x060017BF RID: 6079 RVA: 0x0011A248 File Offset: 0x00118448
+	private void StateMachine()
+	{
+		switch (this.stateCurrent)
+		{
+		case CosmeticShopMachine.State.Idle:
+			this.StateIdle();
+			return;
+		case CosmeticShopMachine.State.Interact:
+			this.StateInteract();
+			return;
+		case CosmeticShopMachine.State.FetchReward:
+			this.StateFetchReward();
+			return;
+		case CosmeticShopMachine.State.FetchRewardDone:
+			this.StateFetchRewardDone();
+			return;
+		case CosmeticShopMachine.State.TokenOutro:
+			this.StateTokenOutro();
+			return;
+		case CosmeticShopMachine.State.RewardCurrencyIntro:
+			this.StateRewardCurrencyIntro();
+			return;
+		case CosmeticShopMachine.State.RewardCurrency:
+			this.StateRewardCurrency();
+			return;
+		case CosmeticShopMachine.State.RewardCurrencyOutro:
+			this.StateRewardCurrencyOutro();
+			return;
+		case CosmeticShopMachine.State.RewardCosmeticIntro:
+			this.StateRewardCosmeticIntro();
+			return;
+		case CosmeticShopMachine.State.RewardCosmeticConfetti:
+			this.StateRewardCosmeticConfetti();
+			return;
+		case CosmeticShopMachine.State.RewardCosmeticFrame:
+			this.StateRewardCosmeticFrame();
+			return;
+		case CosmeticShopMachine.State.RewardCosmeticFrameOutro:
+			this.StateRewardCosmeticFrameOutro();
+			return;
+		case CosmeticShopMachine.State.RewardCosmeticOutro:
+			this.StateRewardCosmeticOutro();
+			return;
+		default:
+			return;
+		}
+	}
+
+	// Token: 0x060017C0 RID: 6080 RVA: 0x0011A2F4 File Offset: 0x001184F4
+	private void UpdateState(CosmeticShopMachine.State _state)
+	{
+		if (!SemiFunc.IsMasterClientOrSingleplayer() || _state == this.stateCurrent)
+		{
+			return;
+		}
+		if (GameManager.Multiplayer())
+		{
+			this.photonView.RPC("UpdateStateRPC", RpcTarget.All, new object[]
+			{
+				_state
+			});
+			return;
+		}
+		this.UpdateStateRPC(_state, default(PhotonMessageInfo));
+	}
+
+	// Token: 0x060017C1 RID: 6081 RVA: 0x0011A34C File Offset: 0x0011854C
+	private void Interact()
+	{
+		int _rarity = MetaManager.instance.cosmeticTokens[MetaManager.instance.cosmeticTokens.Count - 1];
+		if (SemiFunc.IsMasterClientOrSingleplayer())
+		{
+			this.InteractSet(SemiFunc.PlayerGetLocal(), _rarity);
+			return;
+		}
+		this.photonView.RPC("InteractClientRPC", RpcTarget.MasterClient, new object[]
+		{
+			_rarity
+		});
+	}
+
+	// Token: 0x060017C2 RID: 6082 RVA: 0x0011A3B0 File Offset: 0x001185B0
+	private void InteractSet(PlayerAvatar _player, int _rarity)
+	{
+		this.interactingPlayer = _player;
+		this.interactingRarity = (SemiFunc.Rarity)_rarity;
+		if (SemiFunc.IsMultiplayer())
+		{
+			this.photonView.RPC("InteractingPlayerSetRPC", RpcTarget.Others, new object[]
+			{
+				this.interactingPlayer.photonView.ViewID,
+				_rarity
+			});
+		}
+		this.UpdateState(CosmeticShopMachine.State.Interact);
+	}
+
+	// Token: 0x060017C3 RID: 6083 RVA: 0x0011A411 File Offset: 0x00118611
+	private void InfoTextTriggerLogic()
+	{
+		if (this.stateCurrent != CosmeticShopMachine.State.Idle || MetaManager.instance.cosmeticTokens.Count <= 0)
+		{
+			this.infoTextTrigger.Disable(0.1f);
+		}
+	}
+
+	// Token: 0x060017C4 RID: 6084 RVA: 0x0011A440 File Offset: 0x00118640
+	private void ScreenCosmeticAnimation()
+	{
+		if (this.stateCurrent == CosmeticShopMachine.State.RewardCosmeticIntro || this.stateCurrent == CosmeticShopMachine.State.RewardCosmeticConfetti || this.stateCurrent == CosmeticShopMachine.State.RewardCosmeticFrame || this.stateCurrent == CosmeticShopMachine.State.RewardCosmeticFrameOutro)
+		{
+			if (this.cosmeticTransformLerp <= 1f)
+			{
+				this.cosmeticTransformLerp += Time.deltaTime * 1.5f;
+				this.cosmeticTransformLerp = Mathf.Clamp01(this.cosmeticTransformLerp);
+				this.cosmeticTransform.localPosition = Vector3.LerpUnclamped(new Vector3(0f, 0f, 5f), Vector3.zero, this.cosmeticTransformCurveIn.Evaluate(this.cosmeticTransformLerp));
+			}
+		}
+		else if (this.cosmeticTransformLerp > 0f)
+		{
+			this.cosmeticTransformLerp -= Time.deltaTime * 2f;
+			this.cosmeticTransformLerp = Mathf.Clamp01(this.cosmeticTransformLerp);
+			this.cosmeticTransform.localPosition = Vector3.LerpUnclamped(new Vector3(0f, 0f, 5f), Vector3.zero, this.cosmeticTransformCurveOut.Evaluate(this.cosmeticTransformLerp));
+		}
+		if (this.stateCurrent == CosmeticShopMachine.State.RewardCosmeticIntro || this.stateCurrent == CosmeticShopMachine.State.RewardCosmeticConfetti || this.stateCurrent == CosmeticShopMachine.State.RewardCosmeticFrame || this.stateCurrent == CosmeticShopMachine.State.RewardCosmeticFrameOutro || this.stateCurrent == CosmeticShopMachine.State.RewardCosmeticOutro)
+		{
+			foreach (Light light in this.playerLights)
+			{
+				light.range = 1.75f * this.playerTransform.localScale.x;
+			}
+		}
+		if (this.stateCurrent == CosmeticShopMachine.State.RewardCosmeticFrame && this.playerPoseCurrent != null)
+		{
+			if (this.playerPoseLerp < 1f)
+			{
+				this.playerPoseLerp += 1.5f * Time.deltaTime;
+				float _lerpAmount = this.playerPoseCurveIn.Evaluate(this.playerPoseLerp);
+				this.playerTransform.localPosition = Vector3.LerpUnclamped(Vector3.zero, this.playerPoseCurrent.position, _lerpAmount);
+				this.playerTransform.localRotation = Quaternion.SlerpUnclamped(Quaternion.identity, this.playerPoseCurrent.rotation, _lerpAmount);
+				this.playerTransform.localScale = Vector3.LerpUnclamped(Vector3.one, this.playerPoseCurrent.scale, _lerpAmount);
+			}
+		}
+		else if (this.playerPoseLerp > 0f)
+		{
+			this.playerPoseLerp -= 1.5f * Time.deltaTime;
+			float _lerpAmount2 = this.playerPoseCurveOut.Evaluate(this.playerPoseLerp);
+			if (this.playerPoseCurrent != null)
+			{
+				this.playerTransform.localPosition = Vector3.LerpUnclamped(Vector3.zero, this.playerPoseCurrent.position, _lerpAmount2);
+				this.playerTransform.localRotation = Quaternion.SlerpUnclamped(Quaternion.identity, this.playerPoseCurrent.rotation, _lerpAmount2);
+				this.playerTransform.localScale = Vector3.LerpUnclamped(Vector3.one, this.playerPoseCurrent.scale, _lerpAmount2);
+			}
+			else
+			{
+				this.playerTransform.localPosition = Vector3.zero;
+				this.playerTransform.localRotation = Quaternion.identity;
+				this.playerTransform.localScale = Vector3.one;
+				this.playerPoseLerp = 0f;
+			}
+		}
+		if (this.stateCurrent == CosmeticShopMachine.State.RewardCosmeticIntro || this.stateCurrent == CosmeticShopMachine.State.RewardCosmeticConfetti || this.stateCurrent == CosmeticShopMachine.State.RewardCosmeticFrame || this.stateCurrent == CosmeticShopMachine.State.RewardCosmeticFrameOutro)
+		{
+			this.playerAvatarMenu.playerVisuals.animator.SetBool("Crouching", false);
+		}
+		else
+		{
+			this.playerAvatarMenu.playerVisuals.animator.SetBool("Crouching", true);
+		}
+		if (this.playerSpinLerp < 1f)
+		{
+			this.playerSpinLerp += this.playerSpinSpeed * Time.deltaTime;
+			this.playerSpinTransform.localEulerAngles = Vector3.LerpUnclamped(new Vector3(0f, 360f, 0f), new Vector3(0f, 0f, 0f), this.playerSpinCurve.Evaluate(this.playerSpinLerp));
+		}
+		if (this.stateCurrent != CosmeticShopMachine.State.RewardCosmeticFrame)
+		{
+			this.playerAvatarMenu.playerExpression.OverrideExpressionSet(4, 100f);
+		}
+		this.playerAvatarMenu.playerVisuals.playerEyes.Override(this.cameraTransform.position, 0.1f, base.gameObject);
+	}
+
+	// Token: 0x060017C5 RID: 6085 RVA: 0x0011A898 File Offset: 0x00118A98
+	private void InteractingPlayerLogic()
+	{
+		if (!this.interactingPlayer || this.interactingPlayerStuck)
+		{
+			return;
+		}
+		if ((this.stateCurrent == CosmeticShopMachine.State.TokenOutro && this.interactingReward > -1) || this.stateCurrent == CosmeticShopMachine.State.RewardCosmeticIntro || this.stateCurrent == CosmeticShopMachine.State.RewardCosmeticConfetti || this.stateCurrent == CosmeticShopMachine.State.RewardCosmeticFrame || this.stateCurrent == CosmeticShopMachine.State.RewardCosmeticFrameOutro || this.stateCurrent == CosmeticShopMachine.State.RewardCosmeticOutro)
+		{
+			this.animator.PlateSet(this.interactingPlayer);
+			if (SemiFunc.IsMasterClientOrSingleplayer())
+			{
+				this.interactingPlayer.tumble.TumbleRequest(true, false);
+				this.interactingPlayer.tumble.TumbleOverrideTime(1f);
+				this.interactingPlayer.tumble.OverrideLookAtCamera(0.1f, 5f, 3f);
+			}
+			if (this.interactingPlayer.isLocal)
+			{
+				CameraAim.Instance.AimTargetSet(this.playerCameraTarget.position, 0.5f, 5f, base.gameObject, 50);
+				if (this.stateCurrent == CosmeticShopMachine.State.RewardCosmeticFrame)
+				{
+					CameraZoom.Instance.OverrideZoomSet(50f, 0.1f, 2f, 2f, this.playerTumbleTarget.gameObject, 40);
+				}
+				else
+				{
+					CameraZoom.Instance.OverrideZoomSet(70f, 0.1f, 0.5f, 0.5f, this.cameraTransform.gameObject, 50);
+				}
+				SemiFunc.UIHideAim();
+				SemiFunc.UIHideCurrency();
+				SemiFunc.UIHideEnergy();
+				SemiFunc.UIHideGoal();
+				SemiFunc.UIHideHaul();
+				SemiFunc.UIHideHealth();
+				SemiFunc.UIHideOvercharge();
+				SemiFunc.UIHideInventory();
+				SemiFunc.UIHideShopCost();
+				SemiFunc.UIHideTumble();
+				this.HideTokenUI();
+				return;
+			}
+		}
+		else if (this.stateCurrent == CosmeticShopMachine.State.Interact || this.stateCurrent == CosmeticShopMachine.State.FetchReward || this.stateCurrent == CosmeticShopMachine.State.FetchRewardDone)
+		{
+			this.animator.PlateSet(null);
+		}
+	}
+
+	// Token: 0x060017C6 RID: 6086 RVA: 0x0011AA58 File Offset: 0x00118C58
+	private void InteractingPlayerLogicFixed()
+	{
+		if (!SemiFunc.IsMasterClientOrSingleplayer() || !this.interactingPlayer || this.interactingPlayerStuck)
+		{
+			return;
+		}
+		if ((this.stateCurrent == CosmeticShopMachine.State.TokenOutro && this.interactingReward > -1) || this.stateCurrent == CosmeticShopMachine.State.RewardCosmeticIntro || this.stateCurrent == CosmeticShopMachine.State.RewardCosmeticConfetti || this.stateCurrent == CosmeticShopMachine.State.RewardCosmeticFrame || this.stateCurrent == CosmeticShopMachine.State.RewardCosmeticFrameOutro || this.stateCurrent == CosmeticShopMachine.State.RewardCosmeticOutro)
+		{
+			PhysGrabObject _physGrabObject = this.interactingPlayer.tumble.physGrabObject;
+			if (!_physGrabObject)
+			{
+				return;
+			}
+			_physGrabObject.OverrideZeroGravity(0.1f);
+			Vector3 _force = SemiFunc.PhysFollowPosition(_physGrabObject.transform.position, this.playerTumbleTarget.position, _physGrabObject.rb.linearVelocity, 10f) * _physGrabObject.rb.mass;
+			_physGrabObject.rb.AddForce(_force * 10f, ForceMode.Acceleration);
+			if (Vector3.Distance(_physGrabObject.transform.position, this.playerTumbleTarget.position) > 1f)
+			{
+				this.interactingPlayerStuckTimer += Time.deltaTime;
+				if (this.interactingPlayerStuckTimer > 2f)
+				{
+					this.interactingPlayerStuck = true;
+					return;
+				}
+			}
+			else
+			{
+				this.interactingPlayerStuckTimer = 0f;
+			}
+		}
+	}
+
+	// Token: 0x060017C7 RID: 6087 RVA: 0x0011AB94 File Offset: 0x00118D94
+	private void ScreenSpinLogic()
+	{
+		if (this.stateCurrent < CosmeticShopMachine.State.Interact || this.stateCurrent == CosmeticShopMachine.State.RewardCosmeticOutro || this.stateCurrent == CosmeticShopMachine.State.RewardCurrencyOutro)
+		{
+			this.screenSpinStopped = false;
+			this.screenSpinningFast = false;
+			this.screenSpinSpeed = Mathf.Lerp(this.screenSpinSpeed, 30f, 1f * Time.deltaTime);
+			this.screenSpinTransform.Rotate(0f, this.screenSpinSpeed * Time.deltaTime, 0f);
+			this.screenSpinTime = 0f;
+		}
+		else if (!this.screenSpinStopped)
+		{
+			if (!this.screenSpinStarted)
+			{
+				this.animator.EventScreensSpeedUp();
+				this.screenSpinStarted = true;
+			}
+			this.screenSpinSpeed += 600f * Time.deltaTime;
+			this.screenSpinSpeed = Mathf.Min(this.screenSpinSpeed, 600f);
+			this.screenSpinningFast = true;
+			this.screenSpinTransform.Rotate(0f, this.screenSpinSpeed * Time.deltaTime, 0f);
+			this.screenSpinTime += Time.deltaTime;
+			if (this.animator.tokenImpactDone && this.screenSpinTransform.localEulerAngles.y > -45f && this.screenSpinTransform.localEulerAngles.y < 45f)
+			{
+				this.animator.EventScreensStop();
+				this.screenSpinSpeed = 0f;
+				this.screenSpinStopped = true;
+				this.screenSpinStarted = false;
+				this.screenSpinningFast = false;
+			}
+		}
+		else
+		{
+			this.screenSpinTime = 0f;
+			this.screenSpinTransform.localRotation = Quaternion.Lerp(this.screenSpinTransform.localRotation, Quaternion.identity, 20f * Time.deltaTime);
+		}
+		if (this.screenSpinStopped)
+		{
+			if (this.screenSpinSettleLerp == 0f)
+			{
+				GameDirector.instance.CameraShake.ShakeDistance(2f, 3f, 5f, base.transform.position, 0.1f);
+				GameDirector.instance.CameraImpact.ShakeDistance(2f, 3f, 5f, base.transform.position, 0.05f);
+			}
+			this.screenSpinSettleLerp += 2f * Time.deltaTime;
+			this.screenSpinSettleTransform.localEulerAngles = new Vector3(0f, Mathf.LerpUnclamped(this.screenSpinTransform.localEulerAngles.y, 20f, this.screenSpinSettleCurve.Evaluate(this.screenSpinSettleLerp)), 0f);
+			return;
+		}
+		this.screenSpinSettleLerp = 0f;
+	}
+
+	// Token: 0x060017C8 RID: 6088 RVA: 0x0011AE28 File Offset: 0x00119028
+	private void ScreenBaseIconAnimation()
+	{
+		if (this.stateCurrent == CosmeticShopMachine.State.Idle || this.stateCurrent == CosmeticShopMachine.State.Interact || this.stateCurrent == CosmeticShopMachine.State.FetchReward || this.stateCurrent == CosmeticShopMachine.State.FetchRewardDone)
+		{
+			if (!this.screenBaseIconState)
+			{
+				this.animator.EventScreenIconSwitchIntro();
+				this.screenBaseIconState = true;
+			}
+			if (this.screenBaseIconTransformLerp <= 1f)
+			{
+				this.screenBaseIconTransformLerp += Time.deltaTime * 1.5f;
+				this.screenBaseIconTransformLerp = Mathf.Clamp01(this.screenBaseIconTransformLerp);
+				this.screenBaseIconTransform.localPosition = Vector3.LerpUnclamped(new Vector3(0f, 0f, -4f), Vector3.zero, this.screenBaseIconTransformCurveIn.Evaluate(this.screenBaseIconTransformLerp));
+				return;
+			}
+		}
+		else
+		{
+			if (this.screenBaseIconState)
+			{
+				this.animator.EventScreenIconSwitchOutro();
+				this.screenBaseIconState = false;
+			}
+			if (this.screenBaseIconTransformLerp > 0f)
+			{
+				this.screenBaseIconTransformLerp -= Time.deltaTime * 2f;
+				this.screenBaseIconTransformLerp = Mathf.Clamp01(this.screenBaseIconTransformLerp);
+				this.screenBaseIconTransform.localPosition = Vector3.LerpUnclamped(new Vector3(0f, 0f, -4f), Vector3.zero, this.screenBaseIconTransformCurveOut.Evaluate(this.screenBaseIconTransformLerp));
+			}
+		}
+	}
+
+	// Token: 0x060017C9 RID: 6089 RVA: 0x0011AF74 File Offset: 0x00119174
+	private void ScreenCurrencyIconAnimation()
+	{
+		if (this.stateCurrent == CosmeticShopMachine.State.RewardCurrencyIntro || this.stateCurrent == CosmeticShopMachine.State.RewardCurrency)
+		{
+			if (!this.screenCurrencyIconState)
+			{
+				this.animator.EventScreenIconSwitchIntro();
+				this.screenCurrencyIconState = true;
+			}
+			if (this.screenCurrencyIconTransformLerp <= 1f)
+			{
+				this.screenCurrencyIconTransformLerp += Time.deltaTime * 1.5f;
+				this.screenCurrencyIconTransformLerp = Mathf.Clamp01(this.screenCurrencyIconTransformLerp);
+				this.screenCurrencyIconTransform.localPosition = Vector3.LerpUnclamped(new Vector3(0f, 0f, 5f), Vector3.zero, this.screenCurrencyIconTransformCurveIn.Evaluate(this.screenCurrencyIconTransformLerp));
+			}
+		}
+		else
+		{
+			if (this.screenCurrencyIconState)
+			{
+				this.animator.EventScreenIconSwitchOutro();
+				this.screenCurrencyIconState = false;
+			}
+			if (this.screenCurrencyIconTransformLerp > 0f)
+			{
+				this.screenCurrencyIconTransformLerp -= Time.deltaTime * 2f;
+				this.screenCurrencyIconTransformLerp = Mathf.Clamp01(this.screenCurrencyIconTransformLerp);
+				this.screenCurrencyIconTransform.localPosition = Vector3.LerpUnclamped(new Vector3(0f, 0f, 5f), Vector3.zero, this.screenCurrencyIconTransformCurveOut.Evaluate(this.screenCurrencyIconTransformLerp));
+			}
+		}
+		if (this.stateCurrent == CosmeticShopMachine.State.RewardCurrency)
+		{
+			if (this.screenCurrencyIconImpulseLerp <= 1f)
+			{
+				this.screenCurrencyIconImpulseLerp += Time.deltaTime * 1.5f;
+				this.screenCurrencyIconImpulseLerp = Mathf.Clamp01(this.screenCurrencyIconImpulseLerp);
+				this.screenCurrencyIconImpulseTransform.localScale = Vector3.LerpUnclamped(Vector3.one, new Vector3(0.7f, 1f, 1.3f), this.screenCurrencyIconImpulseCurve.Evaluate(this.screenCurrencyIconImpulseLerp));
+				this.screenCurrencyIconImpulseTransform.localPosition = Vector3.LerpUnclamped(Vector3.zero, new Vector3(0f, 0f, -4f), this.screenCurrencyIconImpulseCurve.Evaluate(this.screenCurrencyIconImpulseLerp));
+				return;
+			}
+		}
+		else
+		{
+			this.screenCurrencyIconImpulseLerp = 0f;
+		}
+	}
+
+	// Token: 0x060017CA RID: 6090 RVA: 0x0011B178 File Offset: 0x00119378
+	private void RewardSet()
+	{
+		if (this.interactingPlayer == SemiFunc.PlayerGetLocal())
+		{
+			if (this.stateCurrent == CosmeticShopMachine.State.RewardCosmeticIntro)
+			{
+				CosmeticAsset _cosmetic = this.interactingCosmeticAsset;
+				if (_cosmetic && MetaManager.instance.cosmeticTokens.Count > 0 && _cosmetic.rarity == (SemiFunc.Rarity)MetaManager.instance.cosmeticTokens[MetaManager.instance.cosmeticTokens.Count - 1])
+				{
+					MetaManager.instance.CosmeticUnlock(_cosmetic);
+				}
+			}
+			MetaManager.instance.CosmeticTokenRemove();
+		}
+	}
+
+	// Token: 0x060017CB RID: 6091 RVA: 0x0011B1FF File Offset: 0x001193FF
+	private void PlayerSpinSet(float _speed)
+	{
+		this.playerSpinSpeed = _speed;
+		this.playerSpinLerp = 0f;
+	}
+
+	// Token: 0x060017CC RID: 6092 RVA: 0x0011B213 File Offset: 0x00119413
+	private void HideTokenUI()
+	{
+		this.hideTokenUITimer = 0.1f;
+	}
+
+	// Token: 0x060017CD RID: 6093 RVA: 0x0011B220 File Offset: 0x00119420
+	[PunRPC]
+	private void UpdateStateRPC(CosmeticShopMachine.State _state, PhotonMessageInfo _info = default(PhotonMessageInfo))
+	{
+		if (!SemiFunc.MasterOnlyRPC(_info))
+		{
+			return;
+		}
+		this.stateCurrent = _state;
+		this.stateImpulse = true;
+		this.stateTimer = 0f;
+		this.StateMachine();
+	}
+
+	// Token: 0x060017CE RID: 6094 RVA: 0x0011B24C File Offset: 0x0011944C
+	[PunRPC]
+	private void InteractClientRPC(int _rarity, PhotonMessageInfo _info = default(PhotonMessageInfo))
+	{
+		if (!SemiFunc.IsMasterClientOrSingleplayer())
+		{
+			return;
+		}
+		if (this.stateCurrent == CosmeticShopMachine.State.Idle)
+		{
+			foreach (PlayerAvatar _player in SemiFunc.PlayerGetList())
+			{
+				if (_info.Sender == _player.photonView.Owner)
+				{
+					this.InteractSet(_player, _rarity);
+					break;
+				}
+			}
+		}
+	}
+
+	// Token: 0x060017CF RID: 6095 RVA: 0x0011B2C4 File Offset: 0x001194C4
+	[PunRPC]
+	private void RewardFetchClientRPC(int _rewardIndex, PhotonMessageInfo _info = default(PhotonMessageInfo))
+	{
+		if (!SemiFunc.IsMasterClientOrSingleplayer())
+		{
+			return;
+		}
+		if (this.stateCurrent == CosmeticShopMachine.State.FetchReward)
+		{
+			if (SemiFunc.IsMultiplayer())
+			{
+				this.photonView.RPC("RewardFetchMasterRPC", RpcTarget.All, new object[]
+				{
+					_rewardIndex
+				});
+			}
+			else
+			{
+				this.RewardFetchMasterRPC(_rewardIndex, default(PhotonMessageInfo));
+			}
+			this.UpdateState(CosmeticShopMachine.State.FetchRewardDone);
+		}
+	}
+
+	// Token: 0x060017D0 RID: 6096 RVA: 0x0011B322 File Offset: 0x00119522
+	[PunRPC]
+	private void RewardFetchMasterRPC(int _rewardIndex, PhotonMessageInfo _info = default(PhotonMessageInfo))
+	{
+		if (!SemiFunc.MasterOnlyRPC(_info))
+		{
+			return;
+		}
+		this.interactingReward = _rewardIndex;
+		if (this.debugCosmetic)
+		{
+			this.interactingReward = MetaManager.instance.cosmeticAssets.IndexOf(this.debugCosmeticAsset);
+		}
+	}
+
+	// Token: 0x060017D1 RID: 6097 RVA: 0x0011B358 File Offset: 0x00119558
+	[PunRPC]
+	private void InteractingPlayerSetRPC(int _photonViewID, int _rarity, PhotonMessageInfo _info = default(PhotonMessageInfo))
+	{
+		if (!SemiFunc.MasterOnlyRPC(_info))
+		{
+			return;
+		}
+		foreach (PlayerAvatar _player in SemiFunc.PlayerGetList())
+		{
+			if (_player.photonView.ViewID == _photonViewID)
+			{
+				this.interactingPlayer = _player;
+				this.interactingRarity = (SemiFunc.Rarity)_rarity;
+				break;
+			}
+		}
+	}
+
+	// Token: 0x04002568 RID: 9576
+	public static CosmeticShopMachine instance;
+
+	// Token: 0x04002569 RID: 9577
+	internal CosmeticShopMachine.State stateCurrent;
+
+	// Token: 0x0400256A RID: 9578
+	private bool stateImpulse = true;
+
+	// Token: 0x0400256B RID: 9579
+	private float stateTimer;
+
+	// Token: 0x0400256C RID: 9580
+	private PhotonView photonView;
+
+	// Token: 0x0400256D RID: 9581
+	private InfoTextTrigger infoTextTrigger;
+
+	// Token: 0x0400256E RID: 9582
+	internal PlayerAvatar interactingPlayer;
+
+	// Token: 0x0400256F RID: 9583
+	private bool interactingPlayerStuck;
+
+	// Token: 0x04002570 RID: 9584
+	private float interactingPlayerStuckTimer;
+
+	// Token: 0x04002571 RID: 9585
+	internal SemiFunc.Rarity interactingRarity;
+
+	// Token: 0x04002572 RID: 9586
+	internal int interactingReward;
+
+	// Token: 0x04002573 RID: 9587
+	private CosmeticAsset interactingCosmeticAsset;
+
+	// Token: 0x04002574 RID: 9588
+	public bool debugCosmetic;
+
+	// Token: 0x04002575 RID: 9589
+	public CosmeticAsset debugCosmeticAsset;
+
+	// Token: 0x04002576 RID: 9590
+	public Transform cameraTransform;
+
+	// Token: 0x04002577 RID: 9591
+	[Space]
+	public AnimationCurve cosmeticTransformCurveIn;
+
+	// Token: 0x04002578 RID: 9592
+	public AnimationCurve cosmeticTransformCurveOut;
+
+	// Token: 0x04002579 RID: 9593
+	public Transform cosmeticTransform;
+
+	// Token: 0x0400257A RID: 9594
+	private float cosmeticTransformLerp = 0.1f;
+
+	// Token: 0x0400257B RID: 9595
+	public PlayerAvatarMenu playerAvatarMenu;
+
+	// Token: 0x0400257C RID: 9596
+	public Transform playerTransform;
+
+	// Token: 0x0400257D RID: 9597
+	[Space]
+	public List<Light> playerLights;
+
+	// Token: 0x0400257E RID: 9598
+	[Space]
+	public List<CosmeticShopMachine.PlayerPose> playerPoses;
+
+	// Token: 0x0400257F RID: 9599
+	[Space]
+	public AnimationCurve playerPoseCurveIn;
+
+	// Token: 0x04002580 RID: 9600
+	public AnimationCurve playerPoseCurveOut;
+
+	// Token: 0x04002581 RID: 9601
+	private float playerPoseLerp = 0.01f;
+
+	// Token: 0x04002582 RID: 9602
+	public Transform playerSpinTransform;
+
+	// Token: 0x04002583 RID: 9603
+	public AnimationCurve playerSpinCurve;
+
+	// Token: 0x04002584 RID: 9604
+	private float playerSpinLerp = 1f;
+
+	// Token: 0x04002585 RID: 9605
+	private float playerSpinSpeed;
+
+	// Token: 0x04002586 RID: 9606
+	private CosmeticShopMachine.PlayerPose playerPoseCurrent;
+
+	// Token: 0x04002587 RID: 9607
+	[Space]
+	public List<TextMeshPro> screenCosmeticTexts;
+
+	// Token: 0x04002588 RID: 9608
+	public List<TextMeshPro> screenCosmeticTextsNew;
+
+	// Token: 0x04002589 RID: 9609
+	public LocalizedAsset screenCosmeticTextsNewLocalizedAsset;
+
+	// Token: 0x0400258A RID: 9610
+	public Transform screenBaseIconTransform;
+
+	// Token: 0x0400258B RID: 9611
+	public AnimationCurve screenBaseIconTransformCurveIn;
+
+	// Token: 0x0400258C RID: 9612
+	public AnimationCurve screenBaseIconTransformCurveOut;
+
+	// Token: 0x0400258D RID: 9613
+	private float screenBaseIconTransformLerp = 0.1f;
+
+	// Token: 0x0400258E RID: 9614
+	private bool screenBaseIconState;
+
+	// Token: 0x0400258F RID: 9615
+	public Transform screenCurrencyIconTransform;
+
+	// Token: 0x04002590 RID: 9616
+	public AnimationCurve screenCurrencyIconTransformCurveIn;
+
+	// Token: 0x04002591 RID: 9617
+	public AnimationCurve screenCurrencyIconTransformCurveOut;
+
+	// Token: 0x04002592 RID: 9618
+	private float screenCurrencyIconTransformLerp = 0.1f;
+
+	// Token: 0x04002593 RID: 9619
+	private bool screenCurrencyIconState;
+
+	// Token: 0x04002594 RID: 9620
+	[Space]
+	public GameObject screenCurrencyParticles;
+
+	// Token: 0x04002595 RID: 9621
+	[Space]
+	public Transform screenCurrencyIconImpulseTransform;
+
+	// Token: 0x04002596 RID: 9622
+	public AnimationCurve screenCurrencyIconImpulseCurve;
+
+	// Token: 0x04002597 RID: 9623
+	private float screenCurrencyIconImpulseLerp = 0.1f;
+
+	// Token: 0x04002598 RID: 9624
+	public Transform screenSpinTransform;
+
+	// Token: 0x04002599 RID: 9625
+	public Transform screenSpinSettleTransform;
+
+	// Token: 0x0400259A RID: 9626
+	public AnimationCurve screenSpinSettleCurve;
+
+	// Token: 0x0400259B RID: 9627
+	private float screenSpinTime;
+
+	// Token: 0x0400259C RID: 9628
+	private bool screenSpinStopped;
+
+	// Token: 0x0400259D RID: 9629
+	private bool screenSpinStarted;
+
+	// Token: 0x0400259E RID: 9630
+	internal bool screenSpinningFast;
+
+	// Token: 0x0400259F RID: 9631
+	private float screenSpinSpeed;
+
+	// Token: 0x040025A0 RID: 9632
+	private float screenSpinSettleLerp;
+
+	// Token: 0x040025A1 RID: 9633
+	public CosmeticShopMachineAnimator animator;
+
+	// Token: 0x040025A2 RID: 9634
+	[Space]
+	public Transform playerTumbleTarget;
+
+	// Token: 0x040025A3 RID: 9635
+	public Transform playerCameraTarget;
+
+	// Token: 0x040025A4 RID: 9636
+	private float hideTokenUITimer;
+
+	// Token: 0x02000245 RID: 581
+	public enum State
+	{
+		// Token: 0x040025A6 RID: 9638
+		Idle,
+		// Token: 0x040025A7 RID: 9639
+		Interact,
+		// Token: 0x040025A8 RID: 9640
+		FetchReward,
+		// Token: 0x040025A9 RID: 9641
+		FetchRewardDone,
+		// Token: 0x040025AA RID: 9642
+		TokenOutro,
+		// Token: 0x040025AB RID: 9643
+		RewardCurrencyIntro,
+		// Token: 0x040025AC RID: 9644
+		RewardCurrency,
+		// Token: 0x040025AD RID: 9645
+		RewardCurrencyOutro,
+		// Token: 0x040025AE RID: 9646
+		RewardCosmeticIntro,
+		// Token: 0x040025AF RID: 9647
+		RewardCosmeticConfetti,
+		// Token: 0x040025B0 RID: 9648
+		RewardCosmeticFrame,
+		// Token: 0x040025B1 RID: 9649
+		RewardCosmeticFrameOutro,
+		// Token: 0x040025B2 RID: 9650
+		RewardCosmeticOutro
+	}
+
+	// Token: 0x02000246 RID: 582
+	[Serializable]
+	public class PlayerPose
+	{
+		// Token: 0x060017D5 RID: 6101 RVA: 0x0000BA7E File Offset: 0x00009C7E
+		private IEnumerable<SemiFunc.CosmeticType> GetCosmeticTypes()
+		{
+			return SemiFunc.CosmeticGetTypes();
+		}
+
+		// Token: 0x040025B3 RID: 9651
+		public string debugName;
+
+		// Token: 0x040025B4 RID: 9652
+		internal Transform playerTransform;
+
+		// Token: 0x040025B5 RID: 9653
+		public Vector3 position;
+
+		// Token: 0x040025B6 RID: 9654
+		public Quaternion rotation;
+
+		// Token: 0x040025B7 RID: 9655
+		public Vector3 scale;
+
+		// Token: 0x040025B8 RID: 9656
+		[Space]
+		public List<SemiFunc.CosmeticType> cosmeticTypes;
+	}
+}

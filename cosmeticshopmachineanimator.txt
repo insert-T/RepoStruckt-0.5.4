@@ -1,0 +1,925 @@
+using System;
+using System.Collections.Generic;
+using UnityEngine;
+
+// Token: 0x02000247 RID: 583
+public class CosmeticShopMachineAnimator : MonoBehaviour
+{
+	// Token: 0x060017D7 RID: 6103 RVA: 0x0011B45C File Offset: 0x0011965C
+	private void Awake()
+	{
+		this.animator = base.GetComponent<Animator>();
+		this.animator.keepAnimatorStateOnDisable = true;
+		foreach (MeshRenderer _arrow in this.arrowRenderers)
+		{
+			if (this.arrowMaterial == null)
+			{
+				this.arrowMaterial = _arrow.material;
+			}
+			else
+			{
+				_arrow.material = this.arrowMaterial;
+			}
+		}
+		this.arrowEmissionDefault = this.arrowMaterial.GetColor(this.shaderEmissionColor);
+		this.arrowEmissionDefault.a = 1f;
+		this.tokenMeshFollowTransform.parent = this.tokenMeshFollowTransformParent;
+		this.plateEmissionDefault = this.plateEmissionRenderers[0].material.GetColor(this.shaderEmissionColor);
+		this.plateEmissionDefault.a = 1f;
+		foreach (Light _light in this.plateLights)
+		{
+			this.plateLightsIntensityDefault.Add(_light.intensity);
+			_light.intensity = 0f;
+		}
+		foreach (LineRenderer _grabBeam in this.grabBeamRenderers)
+		{
+			_grabBeam.positionCount = this.grabBeamCount;
+			this.grabBeamMaterials.Add(_grabBeam.material);
+			this.grabBeamAllMaterials.Add(_grabBeam.material);
+		}
+		int _i = 0;
+		foreach (Transform transform in this.grabOrbTransforms)
+		{
+			foreach (Renderer _renderer in transform.GetComponentsInChildren<Renderer>())
+			{
+				if (!this.grabOrbParticles.Contains(_renderer.GetComponent<ParticleSystem>()))
+				{
+					this.grabOrbMaterials.Add(_renderer.material);
+					this.grabOrbChildren.Add(_renderer.transform);
+					this.grabOrbChildrenScale.Add(_renderer.transform.localScale);
+					if (_i != 0)
+					{
+						this.grabBeamAllMaterials.Add(_renderer.material);
+					}
+				}
+			}
+			_i++;
+		}
+		foreach (Material _material in this.grabBeamAllMaterials)
+		{
+			this.grabBeamAllMaterialsDefaultAlbedo.Add(_material.GetColor(this.shaderAlbedoColor));
+			this.grabBeamAllMaterialsDefaultEmission.Add(_material.GetColor(this.shaderEmissionColor));
+		}
+	}
+
+	// Token: 0x060017D8 RID: 6104 RVA: 0x0011B754 File Offset: 0x00119954
+	private void Update()
+	{
+		this.ShakeLogic();
+		this.ArrowLogic();
+		this.SpringLogic();
+		this.TokenLogic();
+		this.ConfettiCannonLogic();
+		this.GrabBeamLogic();
+		this.PlayerEyesLogic();
+		this.PlateLogic();
+		this.AudioLogic();
+	}
+
+	// Token: 0x060017D9 RID: 6105 RVA: 0x0011B78C File Offset: 0x0011998C
+	private void ShakeLogic()
+	{
+		if (this.shakeLayerImpulseTimer > 0f)
+		{
+			this.shakeLayerStrength = Mathf.Lerp(this.shakeLayerStrength, 5f, 20f * Time.deltaTime);
+			this.shakeLayerImpulseTimer -= Time.deltaTime;
+		}
+		else if (this.controller.screenSpinningFast)
+		{
+			this.shakeLayerStrength = Mathf.Lerp(this.shakeLayerStrength, 3f, 5f * Time.deltaTime);
+		}
+		else
+		{
+			this.shakeLayerStrength = Mathf.Lerp(this.shakeLayerStrength, 0.5f, 2f * Time.deltaTime);
+		}
+		this.animator.SetLayerWeight(1, this.shakeLayerStrength);
+	}
+
+	// Token: 0x060017DA RID: 6106 RVA: 0x0011B840 File Offset: 0x00119A40
+	private void ArrowLogic()
+	{
+		if (this.controller.stateCurrent == CosmeticShopMachine.State.Idle)
+		{
+			this.animator.SetBool(this.animArrowsActive, true);
+		}
+		else
+		{
+			this.animator.SetBool(this.animArrowsActive, false);
+		}
+		if (this.arrowEmissionLerp < 1f)
+		{
+			this.arrowEmissionLerp += 1f * Time.deltaTime;
+			this.arrowMaterial.SetColor(this.shaderEmissionColor, Color.Lerp(Color.Lerp(Color.black, this.arrowEmissionDefault, 0.5f), this.arrowEmissionDefault, this.arrowEmissionCurve.Evaluate(this.arrowEmissionLerp)));
+		}
+	}
+
+	// Token: 0x060017DB RID: 6107 RVA: 0x0011B8E7 File Offset: 0x00119AE7
+	private void SpringLogic()
+	{
+		this.springAntenna01.UpdateWorldSpace();
+		this.springAntenna02.UpdateWorldSpace();
+	}
+
+	// Token: 0x060017DC RID: 6108 RVA: 0x0011B900 File Offset: 0x00119B00
+	private void TokenLogic()
+	{
+		if (this.controller.stateCurrent == CosmeticShopMachine.State.Interact || this.controller.stateCurrent == CosmeticShopMachine.State.FetchReward || this.controller.stateCurrent == CosmeticShopMachine.State.FetchRewardDone || this.controller.stateCurrent == CosmeticShopMachine.State.TokenOutro)
+		{
+			if (!this.tokenActive)
+			{
+				this.tokenObjects[(int)this.controller.interactingRarity].SetActive(true);
+				this.tokenObjectsInserted[(int)this.controller.interactingRarity].SetActive(true);
+				this.tokenLight.color = this.tokenLightColors[(int)this.controller.interactingRarity];
+				if (this.controller.interactingPlayer)
+				{
+					Transform _playerTransform = this.controller.interactingPlayer.playerAvatarVisuals.headLookAtTransform;
+					GameDirector.instance.CameraShake.ShakeDistance(5f, 3f, 5f, _playerTransform.position, 0.1f);
+					GameDirector.instance.CameraImpact.ShakeDistance(2f, 3f, 5f, _playerTransform.position, 0.05f);
+				}
+				this.tokenActive = true;
+			}
+		}
+		else if (this.tokenActive)
+		{
+			foreach (GameObject gameObject in this.tokenObjects)
+			{
+				gameObject.SetActive(false);
+			}
+			foreach (GameObject gameObject2 in this.tokenObjectsInserted)
+			{
+				gameObject2.SetActive(false);
+			}
+			this.tokenActive = false;
+			this.tokenIntroDone = false;
+			this.tokenImpactDone = false;
+		}
+		if (this.controller.stateCurrent == CosmeticShopMachine.State.Interact || this.controller.stateCurrent == CosmeticShopMachine.State.FetchReward || this.controller.stateCurrent == CosmeticShopMachine.State.FetchRewardDone)
+		{
+			this.animator.SetBool(this.animTokenActive, true);
+		}
+		else
+		{
+			this.animator.SetBool(this.animTokenActive, false);
+		}
+		if (this.tokenActive)
+		{
+			this.tokenMeshFollowLerp += 1f * Time.deltaTime;
+			Transform _playerTransform2 = this.controller.interactingPlayer ? this.controller.interactingPlayer.playerAvatarVisuals.headLookAtTransform : this.tokenMeshTargetTransform;
+			this.tokenMeshFollowTransform.position = Vector3.LerpUnclamped(_playerTransform2.position, this.tokenMeshTargetTransform.position, this.tokenMeshFollowCurve.Evaluate(this.tokenMeshFollowLerp));
+			this.tokenMeshFollowTransform.rotation = Quaternion.LerpUnclamped(_playerTransform2.rotation, this.tokenMeshTargetTransform.rotation, this.tokenMeshFollowCurve.Evaluate(this.tokenMeshFollowLerp));
+			this.tokenMeshFollowTransform.localScale = this.tokenMeshTargetTransform.parent.localScale;
+			return;
+		}
+		this.tokenMeshFollowLerp = 0f;
+	}
+
+	// Token: 0x060017DD RID: 6109 RVA: 0x0011BC04 File Offset: 0x00119E04
+	private void ConfettiCannonLogic()
+	{
+		if (this.controller.stateCurrent == CosmeticShopMachine.State.RewardCosmeticIntro)
+		{
+			this.animator.SetBool(this.animConfettiCannonActive, true);
+			return;
+		}
+		this.animator.SetBool(this.animConfettiCannonActive, false);
+	}
+
+	// Token: 0x060017DE RID: 6110 RVA: 0x0011BC3C File Offset: 0x00119E3C
+	private void PlateLogic()
+	{
+		bool _lightsActive = false;
+		if (this.plateOnTimer > 0f)
+		{
+			if (this.platePlayerTarget)
+			{
+				_lightsActive = true;
+			}
+			this.plateOnTimer -= Time.deltaTime;
+			this.animator.SetBool(this.animPlateOn, true);
+			if (this.plateEmissionLerp < 1f)
+			{
+				this.plateEmissionLerp += 2f * Time.deltaTime;
+				foreach (MeshRenderer meshRenderer in this.plateEmissionRenderers)
+				{
+					meshRenderer.material.SetColor(this.shaderEmissionColor, Color.Lerp(Color.black, this.plateEmissionDefault, this.plateEmissionCurveIntro.Evaluate(this.plateEmissionLerp)));
+				}
+				this.plateLights[0].intensity = Mathf.LerpUnclamped(0f, this.plateLightsIntensityDefault[0], this.plateEmissionCurveIntro.Evaluate(this.plateEmissionLerp));
+			}
+		}
+		else
+		{
+			this.animator.SetBool(this.animPlateOn, false);
+			if (this.plateEmissionLerp > 0f)
+			{
+				this.plateEmissionLerp -= 2f * Time.deltaTime;
+				foreach (MeshRenderer meshRenderer2 in this.plateEmissionRenderers)
+				{
+					meshRenderer2.material.SetColor(this.shaderEmissionColor, Color.Lerp(Color.black, this.plateEmissionDefault, this.plateEmissionCurveOutro.Evaluate(this.plateEmissionLerp)));
+				}
+				this.plateLights[0].intensity = Mathf.LerpUnclamped(0f, this.plateLightsIntensityDefault[0], this.plateEmissionCurveOutro.Evaluate(this.plateEmissionLerp));
+			}
+		}
+		if (_lightsActive)
+		{
+			if (this.plateLightLerp < 1f)
+			{
+				this.plateLightLerp += 2f * Time.deltaTime;
+				this.plateLights[1].intensity = Mathf.LerpUnclamped(0f, this.plateLightsIntensityDefault[1], this.plateEmissionCurveIntro.Evaluate(this.plateLightLerp));
+				return;
+			}
+		}
+		else if (this.plateLightLerp > 0f)
+		{
+			this.plateLightLerp -= 2f * Time.deltaTime;
+			this.plateLights[1].intensity = Mathf.LerpUnclamped(0f, this.plateLightsIntensityDefault[1], this.plateEmissionCurveOutro.Evaluate(this.plateLightLerp));
+		}
+	}
+
+	// Token: 0x060017DF RID: 6111 RVA: 0x0011BEFC File Offset: 0x0011A0FC
+	public void PlateSet(PlayerAvatar _playerTarget)
+	{
+		this.plateOnTimer = 0.1f;
+		if (_playerTarget)
+		{
+			this.platePlayerTargetAvatar = _playerTarget;
+			this.platePlayerTarget = true;
+			return;
+		}
+		this.platePlayerTarget = false;
+	}
+
+	// Token: 0x060017E0 RID: 6112 RVA: 0x0011BF28 File Offset: 0x0011A128
+	private void GrabBeamLogic()
+	{
+		if (this.platePlayerTarget != this.platePlayerTargetPrevious)
+		{
+			this.grabBeamActive = false;
+			this.platePlayerTargetPrevious = this.platePlayerTarget;
+		}
+		if (this.plateOnTimer > 0f && (this.platePlayerTarget || !this.tokenImpactDone))
+		{
+			if (!this.grabBeamActive)
+			{
+				this.grabBeamActive = true;
+				this.animator.SetTrigger(this.animPlateOnImpulse);
+				foreach (LineRenderer lineRenderer in this.grabBeamRenderers)
+				{
+					lineRenderer.enabled = true;
+				}
+				this.grabOrbTransforms[0].gameObject.SetActive(true);
+				this.grabOrbParticles[0].Play();
+				if (this.platePlayerTarget && this.controller.interactingPlayer && (!this.controller.interactingPlayer.isLocal || this.controller.interactingPlayer.playerAvatarVisuals.ShowSelfCheck()))
+				{
+					this.grabOrbTransforms[1].gameObject.SetActive(true);
+					this.grabOrbParticles[1].Play();
+				}
+				else
+				{
+					this.grabOrbTransforms[1].gameObject.SetActive(false);
+					this.grabOrbParticles[1].Stop();
+				}
+				if (this.platePlayerTarget)
+				{
+					this.grabBeamScaleTarget = 1f;
+					int _i = 0;
+					using (List<Material>.Enumerator enumerator2 = this.grabBeamAllMaterials.GetEnumerator())
+					{
+						while (enumerator2.MoveNext())
+						{
+							Material material = enumerator2.Current;
+							material.SetColor(this.shaderAlbedoColor, this.grabBeamAllMaterialsDefaultAlbedo[_i]);
+							material.SetColor(this.shaderEmissionColor, this.grabBeamAllMaterialsDefaultEmission[_i]);
+							_i++;
+						}
+						goto IL_29F;
+					}
+				}
+				this.grabBeamScaleTarget = 0.5f;
+				int _i2 = 0;
+				foreach (Material material2 in this.grabBeamAllMaterials)
+				{
+					Color _albedo = new Color(this.grabBeamAllMaterialsDefaultAlbedo[_i2].r, this.grabBeamAllMaterialsDefaultAlbedo[_i2].g, this.grabBeamAllMaterialsDefaultAlbedo[_i2].b, this.grabBeamAllMaterialsDefaultAlbedo[_i2].a * 0.5f);
+					Color _emission = Color.Lerp(this.grabBeamAllMaterialsDefaultEmission[_i2], Color.black, 0.5f);
+					material2.SetColor(this.shaderAlbedoColor, _albedo);
+					material2.SetColor(this.shaderEmissionColor, _emission);
+					_i2++;
+				}
+			}
+			IL_29F:
+			if (this.grabBeamScaleLerp >= 1f)
+			{
+				goto IL_539;
+			}
+			this.grabBeamScaleLerp += 2f * Time.deltaTime;
+			foreach (LineRenderer lineRenderer2 in this.grabBeamRenderers)
+			{
+				lineRenderer2.widthMultiplier = Mathf.LerpUnclamped(0f, this.grabBeamScaleTarget, this.grabBeamScaleIntro.Evaluate(this.grabBeamScaleLerp));
+			}
+			float _target = 1f;
+			using (List<Transform>.Enumerator enumerator3 = this.grabOrbTransforms.GetEnumerator())
+			{
+				while (enumerator3.MoveNext())
+				{
+					Transform transform = enumerator3.Current;
+					transform.localScale = Vector3.LerpUnclamped(Vector3.zero, Vector3.one * _target, this.grabBeamScaleIntro.Evaluate(this.grabBeamScaleLerp));
+					_target = this.grabBeamScaleTarget;
+				}
+				goto IL_539;
+			}
+		}
+		if (this.grabBeamActive)
+		{
+			this.grabBeamScaleLerp -= 2f * Time.deltaTime;
+			foreach (LineRenderer lineRenderer3 in this.grabBeamRenderers)
+			{
+				lineRenderer3.widthMultiplier = Mathf.LerpUnclamped(this.grabBeamScaleTarget, 0f, this.grabBeamScaleOutro.Evaluate(1f - this.grabBeamScaleLerp));
+			}
+			float _target2 = 1f;
+			foreach (Transform transform2 in this.grabOrbTransforms)
+			{
+				transform2.localScale = Vector3.LerpUnclamped(Vector3.one * _target2, Vector3.zero, this.grabBeamScaleOutro.Evaluate(1f - this.grabBeamScaleLerp));
+				_target2 = this.grabBeamScaleTarget;
+			}
+			if (this.grabBeamScaleLerp <= 0f)
+			{
+				this.grabBeamScaleLerp = 0f;
+				this.grabBeamActive = false;
+				foreach (LineRenderer lineRenderer4 in this.grabBeamRenderers)
+				{
+					lineRenderer4.enabled = false;
+				}
+				foreach (Transform transform3 in this.grabOrbTransforms)
+				{
+					transform3.gameObject.SetActive(false);
+				}
+				foreach (ParticleSystem particleSystem in this.grabOrbParticles)
+				{
+					particleSystem.Stop();
+				}
+			}
+		}
+		IL_539:
+		if (this.grabBeamScaleLerp > 0f)
+		{
+			if (this.platePlayerTarget)
+			{
+				if (this.platePlayerTargetAvatar)
+				{
+					this.grabBeamTargetPosition = this.platePlayerTargetAvatar.tumble.physGrabObject.centerPoint;
+				}
+			}
+			else
+			{
+				this.grabBeamTargetPosition = this.tokenMeshFollowTransform.position;
+			}
+			Vector3[] _points = new Vector3[this.grabBeamCount];
+			for (int _i3 = 0; _i3 < this.grabBeamCount; _i3++)
+			{
+				float _lerpAmount = (float)_i3 / (float)this.grabBeamCount;
+				_points[_i3] = SemiFunc.CalculateBezierPoint(_lerpAmount, this.grabBeamOrigin.position, this.grabBeamMidTransform.position, this.grabBeamTargetPosition);
+			}
+			foreach (LineRenderer lineRenderer5 in this.grabBeamRenderers)
+			{
+				lineRenderer5.SetPositions(_points);
+			}
+			foreach (Material material3 in this.grabBeamMaterials)
+			{
+				material3.mainTextureOffset = new Vector2(Time.time * -2f, 0f);
+			}
+			foreach (Material material4 in this.grabOrbMaterials)
+			{
+				material4.mainTextureOffset = new Vector2(Time.time * -2f, 0f);
+			}
+			Vector3 _midTarget = Vector3.Lerp(this.grabBeamOrigin.position, this.grabBeamTargetPosition, 0.5f);
+			_midTarget += Vector3.forward * Mathf.Sin(Time.time * 10f) * 0.05f;
+			_midTarget += Vector3.right * Mathf.Sin(Time.time * 5f) * 0.05f;
+			this.grabBeamMidTransform.position = SemiFunc.SpringVector3Get(this.grabBeamMidSpring, _midTarget, -1f);
+			this.grabOrbTransforms[0].position = this.grabBeamOrigin.position;
+			this.grabOrbTransforms[1].position = this.grabBeamTargetPosition;
+			int _childIndex = 0;
+			foreach (Transform transform4 in this.grabOrbChildren)
+			{
+				Vector3 _childScale = this.grabOrbChildrenScale[_childIndex];
+				transform4.localScale = new Vector3(_childScale.x + Mathf.Sin(Time.time * 10f + (float)_childIndex * 5f) * 0.03f, _childScale.y + Mathf.Sin(Time.time * 5f + (float)_childIndex * 15f) * 0.03f, _childScale.z + Mathf.Sin(Time.time * 15f + (float)_childIndex * 20f) * 0.03f);
+				_childIndex++;
+			}
+		}
+	}
+
+	// Token: 0x060017E1 RID: 6113 RVA: 0x0011C824 File Offset: 0x0011AA24
+	private void PlayerEyesLogic()
+	{
+		Vector3 _target = Vector3.zero;
+		if (this.controller.stateCurrent == CosmeticShopMachine.State.Interact || this.controller.stateCurrent == CosmeticShopMachine.State.FetchReward || this.controller.stateCurrent == CosmeticShopMachine.State.FetchRewardDone)
+		{
+			_target = this.tokenMeshFollowTransform.position;
+		}
+		else if (this.controller.stateCurrent != CosmeticShopMachine.State.Idle)
+		{
+			_target = this.controller.screenSpinTransform.position;
+		}
+		if (_target != Vector3.zero)
+		{
+			foreach (PlayerAvatar _player in SemiFunc.PlayerGetList())
+			{
+				if (Vector3.Distance(_player.transform.position, base.transform.position) < 5f)
+				{
+					SemiFunc.PlayerEyesOverride(_player, _target, 0.5f, base.gameObject);
+				}
+			}
+		}
+	}
+
+	// Token: 0x060017E2 RID: 6114 RVA: 0x0011C90C File Offset: 0x0011AB0C
+	private void AudioLogic()
+	{
+		this.soundBaseIdleLoop.PlayLoop(true, 1f, 1f, 1f, 1f);
+		float _shakeGain = this.shakeLayerStrength / 5f;
+		this.soundBaseShakeLoop.PlayLoop(_shakeGain > 0.25f, 5f, 0.5f, 1f, Mathf.Min(1f, _shakeGain));
+	}
+
+	// Token: 0x060017E3 RID: 6115 RVA: 0x0011C973 File Offset: 0x0011AB73
+	public void EventArrowLightStart()
+	{
+		this.arrowEmissionLerp = 0f;
+		this.soundBaseArrowsBlinkStart.Play(this.soundBaseArrowsPosition.position, 1f, 1f, 1f, 1f);
+	}
+
+	// Token: 0x060017E4 RID: 6116 RVA: 0x0011C9AB File Offset: 0x0011ABAB
+	public void EventArrowLightStop()
+	{
+		this.soundBaseArrowsBlinkStop.Play(this.soundBaseArrowsPosition.position, 1f, 1f, 1f, 1f);
+	}
+
+	// Token: 0x060017E5 RID: 6117 RVA: 0x0011C9D8 File Offset: 0x0011ABD8
+	public void TokenParticlesStart()
+	{
+		this.soundTokenSpawn.Play(this.soundTokenPosition.position, 1f, 1f, 1f, 1f).transform.SetParent(this.soundTokenPosition);
+		this.tokenParticleSparkles.colorOverLifetime.color = this.tokenParticleSparklesColors[(int)this.controller.interactingRarity];
+		this.tokenParticleSparkles.Play();
+	}
+
+	// Token: 0x060017E6 RID: 6118 RVA: 0x0011CA58 File Offset: 0x0011AC58
+	public void EventTokenTwirl()
+	{
+		this.soundTokenTwirl.Play(this.soundTokenPosition.position, 1f, 1f, 1f, 1f).transform.SetParent(this.soundTokenPosition);
+	}
+
+	// Token: 0x060017E7 RID: 6119 RVA: 0x0011CA94 File Offset: 0x0011AC94
+	public void EventTokenFly()
+	{
+		this.soundTokenFly.Play(this.soundTokenPosition.position, 1f, 1f, 1f, 1f).transform.SetParent(this.soundTokenPosition);
+	}
+
+	// Token: 0x060017E8 RID: 6120 RVA: 0x0011CAD0 File Offset: 0x0011ACD0
+	public void TokenParticlesEnd()
+	{
+		this.soundTokenInsert.Play(this.soundBaseArrowsPosition.position, 1f, 1f, 1f, 1f);
+		this.tokenParticleSparkles.Stop();
+	}
+
+	// Token: 0x060017E9 RID: 6121 RVA: 0x0011CB08 File Offset: 0x0011AD08
+	public void EventTokenSlotImpulse()
+	{
+		GameDirector.instance.CameraShake.ShakeDistance(2f, 3f, 5f, this.tokenMeshTargetTransform.position, 0.1f);
+		GameDirector.instance.CameraImpact.ShakeDistance(2f, 3f, 5f, this.tokenMeshTargetTransform.position, 0.05f);
+		this.soundTokenImpact.Play(this.soundBaseArrowsPosition.position, 1f, 1f, 1f, 1f);
+		this.shakeLayerImpulseTimer = 0.5f;
+		this.tokenImpactDone = true;
+	}
+
+	// Token: 0x060017EA RID: 6122 RVA: 0x0011CBAE File Offset: 0x0011ADAE
+	public void EventTokenIntroDone()
+	{
+		this.tokenIntroDone = true;
+	}
+
+	// Token: 0x060017EB RID: 6123 RVA: 0x0011CBB8 File Offset: 0x0011ADB8
+	public void EventTokenOutroDone()
+	{
+		GameDirector.instance.CameraShake.ShakeDistance(2f, 3f, 5f, this.tokenMeshTargetTransform.position, 0.1f);
+		GameDirector.instance.CameraImpact.ShakeDistance(2f, 3f, 5f, this.tokenMeshTargetTransform.position, 0.05f);
+		this.shakeLayerImpulseTimer = 0.5f;
+	}
+
+	// Token: 0x060017EC RID: 6124 RVA: 0x0011CC2C File Offset: 0x0011AE2C
+	public void EventConfettiCannonImpulse()
+	{
+		GameDirector.instance.CameraShake.ShakeDistance(2f, 3f, 5f, this.tokenMeshTargetTransform.position, 0.1f);
+		GameDirector.instance.CameraImpact.ShakeDistance(2f, 3f, 5f, this.tokenMeshTargetTransform.position, 0.05f);
+		this.shakeLayerImpulseTimer = 0.5f;
+		foreach (CosmeticShopMachineConfetti cosmeticShopMachineConfetti in this.confettis)
+		{
+			cosmeticShopMachineConfetti.Set(this.controller.interactingRarity);
+		}
+		this.soundCannonsShoot.Play(this.soundBaseArrowsPosition.position, 1f, 1f, 1f, 1f);
+	}
+
+	// Token: 0x060017ED RID: 6125 RVA: 0x0011CD1C File Offset: 0x0011AF1C
+	public void EventScreensSpeedUp()
+	{
+		this.soundScreensSpeedUp.Play(this.soundScreenPosition.position, 1f, 1f, 1f, 1f);
+	}
+
+	// Token: 0x060017EE RID: 6126 RVA: 0x0011CD49 File Offset: 0x0011AF49
+	public void EventScreensStop()
+	{
+		this.soundScreensStop.Play(this.soundScreenPosition.position, 1f, 1f, 1f, 1f);
+	}
+
+	// Token: 0x060017EF RID: 6127 RVA: 0x0011CD76 File Offset: 0x0011AF76
+	public void EventPlateOn()
+	{
+		this.soundPlateOn.Play(this.soundPlatePosition.position, 1f, 1f, 1f, 1f);
+	}
+
+	// Token: 0x060017F0 RID: 6128 RVA: 0x0011CDA3 File Offset: 0x0011AFA3
+	public void EventPlateOff()
+	{
+		this.soundPlateOff.Play(this.soundPlatePosition.position, 1f, 1f, 1f, 1f);
+	}
+
+	// Token: 0x060017F1 RID: 6129 RVA: 0x0011CDD0 File Offset: 0x0011AFD0
+	public void EventScreenIconSwitchIntro()
+	{
+		this.soundScreenIconSwitchIntro.Play(this.soundScreenPosition.position, 1f, 1f, 1f, 1f);
+	}
+
+	// Token: 0x060017F2 RID: 6130 RVA: 0x0011CDFD File Offset: 0x0011AFFD
+	public void EventScreenIconSwitchOutro()
+	{
+		this.soundScreenIconSwitchOutro.Play(this.soundScreenPosition.position, 1f, 1f, 1f, 1f);
+	}
+
+	// Token: 0x060017F3 RID: 6131 RVA: 0x0011CE2A File Offset: 0x0011B02A
+	public void EventScreenCurrencyReward()
+	{
+		this.soundScreenCurrencyReward.Play(this.soundScreenPosition.position, 1f, 1f, 1f, 1f);
+	}
+
+	// Token: 0x060017F4 RID: 6132 RVA: 0x0011CE57 File Offset: 0x0011B057
+	public void EventScreenCosmeticIntro()
+	{
+		this.soundScreenCosmeticIntro.Play(this.soundScreenPosition.position, 1f, 1f, 1f, 1f);
+	}
+
+	// Token: 0x060017F5 RID: 6133 RVA: 0x0011CE84 File Offset: 0x0011B084
+	public void EventScreenCosmeticOutro()
+	{
+		this.soundScreenCosmeticOutro.Play(this.soundScreenPosition.position, 1f, 1f, 1f, 1f);
+	}
+
+	// Token: 0x060017F6 RID: 6134 RVA: 0x0011CEB1 File Offset: 0x0011B0B1
+	public void EventScreenCosmeticFrameIntro()
+	{
+		this.soundScreenCosmeticFrameIntro.Play(this.soundScreenPosition.position, 1f, 1f, 1f, 1f);
+	}
+
+	// Token: 0x060017F7 RID: 6135 RVA: 0x0011CEDE File Offset: 0x0011B0DE
+	public void EventScreenCosmeticFrameOutro()
+	{
+		this.soundScreenCosmeticFrameOutro.Play(this.soundScreenPosition.position, 1f, 1f, 1f, 1f);
+	}
+
+	// Token: 0x060017F8 RID: 6136 RVA: 0x0011CF0C File Offset: 0x0011B10C
+	public void EventScreenCosmeticReward()
+	{
+		switch (this.controller.interactingRarity)
+		{
+		case SemiFunc.Rarity.Common:
+			this.soundScreenCosmeticRewardCommon.Play(this.soundScreenPosition.position, 1f, 1f, 1f, 1f);
+			return;
+		case SemiFunc.Rarity.Uncommon:
+			this.soundScreenCosmeticRewardUncommon.Play(this.soundScreenPosition.position, 1f, 1f, 1f, 1f);
+			return;
+		case SemiFunc.Rarity.Rare:
+			this.soundScreenCosmeticRewardRare.Play(this.soundScreenPosition.position, 1f, 1f, 1f, 1f);
+			return;
+		case SemiFunc.Rarity.UltraRare:
+			this.soundScreenCosmeticRewardUltraRare.Play(this.soundScreenPosition.position, 1f, 1f, 1f, 1f);
+			return;
+		default:
+			return;
+		}
+	}
+
+	// Token: 0x060017F9 RID: 6137 RVA: 0x0011CFEB File Offset: 0x0011B1EB
+	public void EventCannonsIntro()
+	{
+		this.soundCannonsIntro.Play(this.soundBaseArrowsPosition.position, 1f, 1f, 1f, 1f);
+	}
+
+	// Token: 0x060017FA RID: 6138 RVA: 0x0011D018 File Offset: 0x0011B218
+	public void EventCannonsOutro()
+	{
+		this.soundCannonsOutro.Play(this.soundBaseArrowsPosition.position, 1f, 1f, 1f, 1f);
+	}
+
+	// Token: 0x040025B9 RID: 9657
+	public CosmeticShopMachine controller;
+
+	// Token: 0x040025BA RID: 9658
+	private Animator animator;
+
+	// Token: 0x040025BB RID: 9659
+	private float shakeLayerStrength = 0.3f;
+
+	// Token: 0x040025BC RID: 9660
+	private float shakeLayerImpulseTimer;
+
+	// Token: 0x040025BD RID: 9661
+	private int animArrowsActive = Animator.StringToHash("ArrowsActive");
+
+	// Token: 0x040025BE RID: 9662
+	private int animTokenActive = Animator.StringToHash("TokenActive");
+
+	// Token: 0x040025BF RID: 9663
+	private int animConfettiCannonActive = Animator.StringToHash("ConfettiCannonActive");
+
+	// Token: 0x040025C0 RID: 9664
+	private int animPlateOn = Animator.StringToHash("PlateOn");
+
+	// Token: 0x040025C1 RID: 9665
+	private int animPlateOnImpulse = Animator.StringToHash("PlateOnImpulse");
+
+	// Token: 0x040025C2 RID: 9666
+	public List<GameObject> tokenObjects;
+
+	// Token: 0x040025C3 RID: 9667
+	public List<GameObject> tokenObjectsInserted;
+
+	// Token: 0x040025C4 RID: 9668
+	private bool tokenActive = true;
+
+	// Token: 0x040025C5 RID: 9669
+	internal bool tokenIntroDone;
+
+	// Token: 0x040025C6 RID: 9670
+	internal bool tokenImpactDone;
+
+	// Token: 0x040025C7 RID: 9671
+	[Space]
+	public Transform tokenMeshFollowTransform;
+
+	// Token: 0x040025C8 RID: 9672
+	public Transform tokenMeshFollowTransformParent;
+
+	// Token: 0x040025C9 RID: 9673
+	public Transform tokenMeshTargetTransform;
+
+	// Token: 0x040025CA RID: 9674
+	[Space]
+	public AnimationCurve tokenMeshFollowCurve;
+
+	// Token: 0x040025CB RID: 9675
+	private float tokenMeshFollowLerp;
+
+	// Token: 0x040025CC RID: 9676
+	[Space]
+	public Light tokenLight;
+
+	// Token: 0x040025CD RID: 9677
+	public List<Color> tokenLightColors;
+
+	// Token: 0x040025CE RID: 9678
+	public List<MeshRenderer> arrowRenderers;
+
+	// Token: 0x040025CF RID: 9679
+	public AnimationCurve arrowEmissionCurve;
+
+	// Token: 0x040025D0 RID: 9680
+	private float arrowEmissionLerp;
+
+	// Token: 0x040025D1 RID: 9681
+	private Material arrowMaterial;
+
+	// Token: 0x040025D2 RID: 9682
+	private int shaderAlbedoColor = Shader.PropertyToID("_Color");
+
+	// Token: 0x040025D3 RID: 9683
+	private int shaderEmissionColor = Shader.PropertyToID("_EmissionColor");
+
+	// Token: 0x040025D4 RID: 9684
+	private Color arrowEmissionDefault;
+
+	// Token: 0x040025D5 RID: 9685
+	public List<MeshRenderer> plateEmissionRenderers;
+
+	// Token: 0x040025D6 RID: 9686
+	public AnimationCurve plateEmissionCurveIntro;
+
+	// Token: 0x040025D7 RID: 9687
+	public AnimationCurve plateEmissionCurveOutro;
+
+	// Token: 0x040025D8 RID: 9688
+	public List<Light> plateLights;
+
+	// Token: 0x040025D9 RID: 9689
+	private List<float> plateLightsIntensityDefault = new List<float>();
+
+	// Token: 0x040025DA RID: 9690
+	private float plateEmissionLerp = 0.1f;
+
+	// Token: 0x040025DB RID: 9691
+	private float plateLightLerp = 0.1f;
+
+	// Token: 0x040025DC RID: 9692
+	private Material plateEmissionMaterial;
+
+	// Token: 0x040025DD RID: 9693
+	private Color plateEmissionDefault;
+
+	// Token: 0x040025DE RID: 9694
+	private float plateOnTimer;
+
+	// Token: 0x040025DF RID: 9695
+	private bool platePlayerTarget;
+
+	// Token: 0x040025E0 RID: 9696
+	private bool platePlayerTargetPrevious;
+
+	// Token: 0x040025E1 RID: 9697
+	private PlayerAvatar platePlayerTargetAvatar;
+
+	// Token: 0x040025E2 RID: 9698
+	public List<LineRenderer> grabBeamRenderers;
+
+	// Token: 0x040025E3 RID: 9699
+	public Transform grabBeamOrigin;
+
+	// Token: 0x040025E4 RID: 9700
+	private bool grabBeamActive = true;
+
+	// Token: 0x040025E5 RID: 9701
+	private Vector3 grabBeamTargetPosition;
+
+	// Token: 0x040025E6 RID: 9702
+	private int grabBeamCount = 20;
+
+	// Token: 0x040025E7 RID: 9703
+	private List<Material> grabBeamMaterials = new List<Material>();
+
+	// Token: 0x040025E8 RID: 9704
+	public Transform grabBeamMidTransform;
+
+	// Token: 0x040025E9 RID: 9705
+	public SpringVector3 grabBeamMidSpring;
+
+	// Token: 0x040025EA RID: 9706
+	[Space]
+	public AnimationCurve grabBeamScaleIntro;
+
+	// Token: 0x040025EB RID: 9707
+	public AnimationCurve grabBeamScaleOutro;
+
+	// Token: 0x040025EC RID: 9708
+	private float grabBeamScaleLerp = 0.1f;
+
+	// Token: 0x040025ED RID: 9709
+	private float grabBeamScaleTarget = 1f;
+
+	// Token: 0x040025EE RID: 9710
+	[Space]
+	public List<Transform> grabOrbTransforms;
+
+	// Token: 0x040025EF RID: 9711
+	private List<Material> grabOrbMaterials = new List<Material>();
+
+	// Token: 0x040025F0 RID: 9712
+	private List<Transform> grabOrbChildren = new List<Transform>();
+
+	// Token: 0x040025F1 RID: 9713
+	private List<Vector3> grabOrbChildrenScale = new List<Vector3>();
+
+	// Token: 0x040025F2 RID: 9714
+	private List<Material> grabBeamAllMaterials = new List<Material>();
+
+	// Token: 0x040025F3 RID: 9715
+	private List<Color> grabBeamAllMaterialsDefaultAlbedo = new List<Color>();
+
+	// Token: 0x040025F4 RID: 9716
+	private List<Color> grabBeamAllMaterialsDefaultEmission = new List<Color>();
+
+	// Token: 0x040025F5 RID: 9717
+	[Space]
+	public List<ParticleSystem> grabOrbParticles;
+
+	// Token: 0x040025F6 RID: 9718
+	public ParticleSystem tokenParticleSparkles;
+
+	// Token: 0x040025F7 RID: 9719
+	public List<Gradient> tokenParticleSparklesColors;
+
+	// Token: 0x040025F8 RID: 9720
+	[Space]
+	public List<CosmeticShopMachineConfetti> confettis;
+
+	// Token: 0x040025F9 RID: 9721
+	public SpringQuaternionSystem springAntenna01;
+
+	// Token: 0x040025FA RID: 9722
+	public SpringQuaternionSystem springAntenna02;
+
+	// Token: 0x040025FB RID: 9723
+	public Sound soundBaseIdleLoop;
+
+	// Token: 0x040025FC RID: 9724
+	public Sound soundBaseShakeLoop;
+
+	// Token: 0x040025FD RID: 9725
+	[Space]
+	public Transform soundBaseArrowsPosition;
+
+	// Token: 0x040025FE RID: 9726
+	public Sound soundBaseArrowsBlinkStart;
+
+	// Token: 0x040025FF RID: 9727
+	public Sound soundBaseArrowsBlinkStop;
+
+	// Token: 0x04002600 RID: 9728
+	[Space]
+	public Transform soundScreenPosition;
+
+	// Token: 0x04002601 RID: 9729
+	public Sound soundScreensSpeedUp;
+
+	// Token: 0x04002602 RID: 9730
+	public Sound soundScreensStop;
+
+	// Token: 0x04002603 RID: 9731
+	[Space]
+	public Transform soundTokenPosition;
+
+	// Token: 0x04002604 RID: 9732
+	public Sound soundTokenSpawn;
+
+	// Token: 0x04002605 RID: 9733
+	public Sound soundTokenTwirl;
+
+	// Token: 0x04002606 RID: 9734
+	public Sound soundTokenFly;
+
+	// Token: 0x04002607 RID: 9735
+	public Sound soundTokenImpact;
+
+	// Token: 0x04002608 RID: 9736
+	public Sound soundTokenInsert;
+
+	// Token: 0x04002609 RID: 9737
+	[Space]
+	public Transform soundPlatePosition;
+
+	// Token: 0x0400260A RID: 9738
+	public Sound soundPlateOn;
+
+	// Token: 0x0400260B RID: 9739
+	public Sound soundPlateOff;
+
+	// Token: 0x0400260C RID: 9740
+	[Space]
+	public Sound soundScreenIconSwitchIntro;
+
+	// Token: 0x0400260D RID: 9741
+	public Sound soundScreenIconSwitchOutro;
+
+	// Token: 0x0400260E RID: 9742
+	[Space]
+	public Sound soundScreenCurrencyReward;
+
+	// Token: 0x0400260F RID: 9743
+	[Space]
+	public Sound soundScreenCosmeticIntro;
+
+	// Token: 0x04002610 RID: 9744
+	public Sound soundScreenCosmeticOutro;
+
+	// Token: 0x04002611 RID: 9745
+	[Space]
+	public Sound soundScreenCosmeticFrameIntro;
+
+	// Token: 0x04002612 RID: 9746
+	public Sound soundScreenCosmeticFrameOutro;
+
+	// Token: 0x04002613 RID: 9747
+	[Space]
+	public Sound soundScreenCosmeticRewardCommon;
+
+	// Token: 0x04002614 RID: 9748
+	public Sound soundScreenCosmeticRewardUncommon;
+
+	// Token: 0x04002615 RID: 9749
+	public Sound soundScreenCosmeticRewardRare;
+
+	// Token: 0x04002616 RID: 9750
+	public Sound soundScreenCosmeticRewardUltraRare;
+
+	// Token: 0x04002617 RID: 9751
+	[Space]
+	public Sound soundCannonsShoot;
+
+	// Token: 0x04002618 RID: 9752
+	public Sound soundCannonsIntro;
+
+	// Token: 0x04002619 RID: 9753
+	public Sound soundCannonsOutro;
+}
