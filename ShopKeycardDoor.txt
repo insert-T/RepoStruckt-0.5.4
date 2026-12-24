@@ -1,0 +1,255 @@
+using System;
+using System.Collections;
+using System.Collections.Generic;
+using Photon.Pun;
+using UnityEngine;
+using UnityEngine.Events;
+
+// Token: 0x02000543 RID: 1347
+public class ShopKeycardDoor : MonoBehaviour
+{
+	// Token: 0x06003267 RID: 12903 RVA: 0x00218A6E File Offset: 0x00216C6E
+	[RuntimeInitializeOnLoadMethod(RuntimeInitializeLoadType.SubsystemRegistration)]
+	private static void Init()
+	{
+		ShopKeycardDoor.instance = null;
+	}
+
+	// Token: 0x06003268 RID: 12904 RVA: 0x00218A76 File Offset: 0x00216C76
+	private void Start()
+	{
+		ShopKeycardDoor.instance = this;
+		this.photonView = base.GetComponent<PhotonView>();
+		this.boxChecker.onObjectsFound.AddListener(new UnityAction<List<PhysGrabObject>>(this.OnObjectsFound));
+		base.StartCoroutine(this.LateStart());
+	}
+
+	// Token: 0x06003269 RID: 12905 RVA: 0x00218AB3 File Offset: 0x00216CB3
+	private IEnumerator LateStart()
+	{
+		while (!LevelGenerator.Instance.Generated)
+		{
+			yield return new WaitForSeconds(0.1f);
+		}
+		this.hingedRigidbody = this.hingedPhysGrabObject.GetComponent<Rigidbody>();
+		this.hingedColliders = this.hingedPhysGrabObject.GetComponentsInChildren<Collider>();
+		Collider[] array = this.hingedColliders;
+		for (int i = 0; i < array.Length; i++)
+		{
+			array[i].enabled = false;
+		}
+		this.initialized = true;
+		yield break;
+	}
+
+	// Token: 0x0600326A RID: 12906 RVA: 0x00218AC2 File Offset: 0x00216CC2
+	private void Update()
+	{
+		if (!this.initialized)
+		{
+			return;
+		}
+		this.stateTimer += Time.deltaTime;
+		this.StateMachine();
+	}
+
+	// Token: 0x0600326B RID: 12907 RVA: 0x00218AE5 File Offset: 0x00216CE5
+	private void FixedUpdate()
+	{
+		if (!this.initialized)
+		{
+			return;
+		}
+		this.isFixedUpdate = true;
+		this.StateMachine();
+		this.isFixedUpdate = false;
+	}
+
+	// Token: 0x0600326C RID: 12908 RVA: 0x00218B04 File Offset: 0x00216D04
+	private void StateMachine()
+	{
+		switch (this.currentState)
+		{
+		case ShopKeycardDoor.State.Locked:
+			this.StateLocked();
+			return;
+		case ShopKeycardDoor.State.Unlocking:
+			this.StateUnlocking();
+			return;
+		case ShopKeycardDoor.State.Unlocked:
+			this.StateUnlocked();
+			return;
+		default:
+			return;
+		}
+	}
+
+	// Token: 0x0600326D RID: 12909 RVA: 0x00218B40 File Offset: 0x00216D40
+	public void StateSet(ShopKeycardDoor.State _newState)
+	{
+		if (this.currentState == _newState)
+		{
+			return;
+		}
+		if (!SemiFunc.IsMasterClientOrSingleplayer())
+		{
+			return;
+		}
+		if (SemiFunc.IsMultiplayer())
+		{
+			this.photonView.RPC("StateSetRPC", RpcTarget.All, new object[]
+			{
+				(int)_newState
+			});
+			return;
+		}
+		this.StateSetRPC((int)_newState, default(PhotonMessageInfo));
+	}
+
+	// Token: 0x0600326E RID: 12910 RVA: 0x00218B98 File Offset: 0x00216D98
+	[PunRPC]
+	private void StateSetRPC(int _newState, PhotonMessageInfo _info = default(PhotonMessageInfo))
+	{
+		if (!SemiFunc.MasterOnlyRPC(_info))
+		{
+			return;
+		}
+		if (this.currentState == (ShopKeycardDoor.State)_newState)
+		{
+			return;
+		}
+		this.currentState = (ShopKeycardDoor.State)_newState;
+		this.stateStart = true;
+	}
+
+	// Token: 0x0600326F RID: 12911 RVA: 0x00218BC8 File Offset: 0x00216DC8
+	private void StateLocked()
+	{
+		if (this.stateStart && !this.isFixedUpdate)
+		{
+			this.stateStart = false;
+			this.stateTimer = 0f;
+			Collider[] array = this.hingedColliders;
+			for (int i = 0; i < array.Length; i++)
+			{
+				array[i].enabled = false;
+			}
+		}
+		if (!this.isFixedUpdate)
+		{
+			this.hingedPhysGrabObject.OverrideKinematic(0.5f);
+		}
+	}
+
+	// Token: 0x06003270 RID: 12912 RVA: 0x00218C2D File Offset: 0x00216E2D
+	private void OnObjectsFound(List<PhysGrabObject> _foundObjects)
+	{
+		if (this.currentState == ShopKeycardDoor.State.Locked)
+		{
+			this.StateSet(ShopKeycardDoor.State.Unlocking);
+		}
+	}
+
+	// Token: 0x06003271 RID: 12913 RVA: 0x00218C40 File Offset: 0x00216E40
+	private void StateUnlocking()
+	{
+		if (this.stateStart && !this.isFixedUpdate)
+		{
+			this.stateStart = false;
+			this.stateTimer = 0f;
+			this.stateTimerMax = 0.3f;
+			this.unlockSound.Play(base.transform.position, 1f, 1f, 1f, 1f);
+			if (this.shopKeycardPanelMeshRenderer)
+			{
+				this.shopKeycardPanelMeshRenderer.material = this.unlockedMaterial;
+			}
+		}
+		if (!this.isFixedUpdate)
+		{
+			this.hingedPhysGrabObject.OverrideKinematic(0.5f);
+			if (SemiFunc.IsMasterClientOrSingleplayer() && this.stateTimer >= this.stateTimerMax)
+			{
+				this.StateSet(ShopKeycardDoor.State.Unlocked);
+			}
+		}
+	}
+
+	// Token: 0x06003272 RID: 12914 RVA: 0x00218CF8 File Offset: 0x00216EF8
+	private void StateUnlocked()
+	{
+		if (this.stateStart && !this.isFixedUpdate)
+		{
+			this.stateStart = false;
+			Object.Destroy(this.levelColliderObject);
+			Collider[] array = this.hingedColliders;
+			for (int i = 0; i < array.Length; i++)
+			{
+				array[i].enabled = true;
+			}
+			this.hingedRigidbody.isKinematic = false;
+			if (SemiFunc.IsMasterClientOrSingleplayer())
+			{
+				this.hingedRigidbody.AddForce(this.hingedPhysGrabObject.transform.forward * -1f, ForceMode.Impulse);
+			}
+		}
+	}
+
+	// Token: 0x04005207 RID: 20999
+	public static ShopKeycardDoor instance;
+
+	// Token: 0x04005208 RID: 21000
+	public PhysGrabObject hingedPhysGrabObject;
+
+	// Token: 0x04005209 RID: 21001
+	public GameObject levelColliderObject;
+
+	// Token: 0x0400520A RID: 21002
+	public PhysGrabObjectComponentInsideBoxChecker boxChecker;
+
+	// Token: 0x0400520B RID: 21003
+	public Sound unlockSound;
+
+	// Token: 0x0400520C RID: 21004
+	public MeshRenderer shopKeycardPanelMeshRenderer;
+
+	// Token: 0x0400520D RID: 21005
+	public Material unlockedMaterial;
+
+	// Token: 0x0400520E RID: 21006
+	private PhotonView photonView;
+
+	// Token: 0x0400520F RID: 21007
+	private Rigidbody hingedRigidbody;
+
+	// Token: 0x04005210 RID: 21008
+	private Collider[] hingedColliders;
+
+	// Token: 0x04005211 RID: 21009
+	private ShopKeycardDoor.State currentState;
+
+	// Token: 0x04005212 RID: 21010
+	private bool stateStart;
+
+	// Token: 0x04005213 RID: 21011
+	private float stateTimer;
+
+	// Token: 0x04005214 RID: 21012
+	private float stateTimerMax;
+
+	// Token: 0x04005215 RID: 21013
+	private bool isFixedUpdate;
+
+	// Token: 0x04005216 RID: 21014
+	private bool initialized;
+
+	// Token: 0x02000544 RID: 1348
+	public enum State
+	{
+		// Token: 0x04005218 RID: 21016
+		Locked,
+		// Token: 0x04005219 RID: 21017
+		Unlocking,
+		// Token: 0x0400521A RID: 21018
+		Unlocked
+	}
+}
