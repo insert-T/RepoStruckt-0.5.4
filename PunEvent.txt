@@ -1,0 +1,44 @@
+using System;
+
+namespace Photon.Pun
+{
+	// Token: 0x02000019 RID: 25
+	internal class PunEvent
+	{
+		// Token: 0x040000BC RID: 188
+		public const byte RPC = 200;
+
+		// Token: 0x040000BD RID: 189
+		public const byte SendSerialize = 201;
+
+		// Token: 0x040000BE RID: 190
+		public const byte Instantiation = 202;
+
+		// Token: 0x040000BF RID: 191
+		public const byte CloseConnection = 203;
+
+		// Token: 0x040000C0 RID: 192
+		public const byte Destroy = 204;
+
+		// Token: 0x040000C1 RID: 193
+		public const byte RemoveCachedRPCs = 205;
+
+		// Token: 0x040000C2 RID: 194
+		public const byte SendSerializeReliable = 206;
+
+		// Token: 0x040000C3 RID: 195
+		public const byte DestroyPlayer = 207;
+
+		// Token: 0x040000C4 RID: 196
+		public const byte OwnershipRequest = 209;
+
+		// Token: 0x040000C5 RID: 197
+		public const byte OwnershipTransfer = 210;
+
+		// Token: 0x040000C6 RID: 198
+		public const byte VacantViewIds = 211;
+
+		// Token: 0x040000C7 RID: 199
+		public const byte OwnershipUpdate = 212;
+	}
+}

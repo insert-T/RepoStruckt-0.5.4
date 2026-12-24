@@ -1,0 +1,402 @@
+using System;
+using System.Collections;
+using System.Runtime.CompilerServices;
+using Discord.Sdk;
+using Photon.Pun;
+using Platforms;
+using Steamworks;
+using Steamworks.Data;
+using UnityEngine;
+
+// Token: 0x02000677 RID: 1655
+public class SteamLobbyManager : MonoBehaviour
+{
+	// Token: 0x06003B52 RID: 15186 RVA: 0x00265CD4 File Offset: 0x00263ED4
+	[RuntimeInitializeOnLoadMethod(RuntimeInitializeLoadType.SubsystemRegistration)]
+	private static void RuntimeInitializeOnLoad()
+	{
+		SteamLobbyManager.instance = null;
+	}
+
+	// Token: 0x06003B53 RID: 15187 RVA: 0x00265CDC File Offset: 0x00263EDC
+	private void Awake()
+	{
+		if (!SteamLobbyManager.instance)
+		{
+			SteamLobbyManager.instance = this;
+			Object.DontDestroyOnLoad(base.gameObject);
+			return;
+		}
+		Object.Destroy(base.gameObject);
+	}
+
+	// Token: 0x06003B54 RID: 15188 RVA: 0x00265D08 File Offset: 0x00263F08
+	private void OnEnable()
+	{
+		SteamMatchmaking.OnLobbyCreated += this.OnLobbyCreated;
+		SteamMatchmaking.OnLobbyEntered += this.OnLobbyEntered;
+		SteamFriends.OnGameLobbyJoinRequested += this.OnGameLobbyJoinRequested;
+		SteamMatchmaking.OnLobbyDataChanged += this.OnLobbyDataChanged;
+		SteamMatchmaking.OnLobbyMemberJoined += this.OnLobbyMemberJoined;
+		SteamMatchmaking.OnLobbyMemberLeave += this.OnLobbyMemberLeft;
+		SteamMatchmaking.OnLobbyMemberDataChanged += this.OnLobbyMemberDataChanged;
+		SteamFriends.OnGameOverlayActivated += this.OnGameOverlayActivated;
+	}
+
+	// Token: 0x06003B55 RID: 15189 RVA: 0x00265DA0 File Offset: 0x00263FA0
+	private void OnDisable()
+	{
+		SteamMatchmaking.OnLobbyCreated -= this.OnLobbyCreated;
+		SteamMatchmaking.OnLobbyEntered -= this.OnLobbyEntered;
+		SteamFriends.OnGameLobbyJoinRequested -= this.OnGameLobbyJoinRequested;
+		SteamMatchmaking.OnLobbyDataChanged -= this.OnLobbyDataChanged;
+		SteamMatchmaking.OnLobbyMemberJoined -= this.OnLobbyMemberJoined;
+		SteamMatchmaking.OnLobbyMemberLeave -= this.OnLobbyMemberLeft;
+		SteamMatchmaking.OnLobbyMemberDataChanged -= this.OnLobbyMemberDataChanged;
+		SteamFriends.OnGameOverlayActivated -= this.OnGameOverlayActivated;
+	}
+
+	// Token: 0x06003B56 RID: 15190 RVA: 0x00265E38 File Offset: 0x00264038
+	private void Start()
+	{
+		string connectArg = SemiFunc.GetCommandLineArg("+connect_lobby");
+		ulong lobbyID;
+		if (!string.IsNullOrEmpty(connectArg) && ulong.TryParse(connectArg, out lobbyID) && lobbyID > 0UL)
+		{
+			this.lobbyIdToAutoJoin = lobbyID;
+		}
+	}
+
+	// Token: 0x06003B57 RID: 15191 RVA: 0x00265E70 File Offset: 0x00264070
+	private void OnLobbyMemberJoined(Lobby _lobby, Friend _friend)
+	{
+		Debug.Log(string.Format("Steam: Lobby member joined: {0} ({1})", _friend.Name, _friend.Id));
+		this.SetPlayedWith();
+		this.UpdateSteamFriendGrouping(_lobby);
+		DiscordManager discordManager = DiscordManager.instance;
+		if (discordManager != null)
+		{
+			ActivityParty activityParty = discordManager.activityParty;
+			if (activityParty != null)
+			{
+				activityParty.SetCurrentSize(_lobby.MemberCount);
+			}
+		}
+		DiscordManager discordManager2 = DiscordManager.instance;
+		if (discordManager2 == null)
+		{
+			return;
+		}
+		discordManager2.RefreshDiscordRichPresence();
+	}
+
+	// Token: 0x06003B58 RID: 15192 RVA: 0x00265EDC File Offset: 0x002640DC
+	private void OnLobbyMemberLeft(Lobby _lobby, Friend _friend)
+	{
+		Debug.Log(string.Format("Steam: Lobby member left: {0} ({1})", _friend.Name, _friend.Id));
+		this.UpdateSteamFriendGrouping(_lobby);
+		DiscordManager discordManager = DiscordManager.instance;
+		if (discordManager != null)
+		{
+			ActivityParty activityParty = discordManager.activityParty;
+			if (activityParty != null)
+			{
+				activityParty.SetCurrentSize(_lobby.MemberCount);
+			}
+		}
+		DiscordManager discordManager2 = DiscordManager.instance;
+		if (discordManager2 != null)
+		{
+			discordManager2.RefreshDiscordRichPresence();
+		}
+		if (DebugCommandHandler.instance)
+		{
+			DebugCommandHandler.instance.enemyNoVision.Remove(_friend.Id.ToString());
+		}
+		if (EnemyDirector.instance)
+		{
+			EnemyDirector.instance.debugNoVision.Remove(_friend.Id.ToString());
+		}
+		if (GameManager.instance && SemiFunc.IsMasterClient() && GameManager.instance.maxPlayers < _lobby.MaxMembers)
+		{
+			GameManager.instance.SetMaxPlayers(GameManager.instance.maxPlayers);
+		}
+	}
+
+	// Token: 0x06003B59 RID: 15193 RVA: 0x00265FDC File Offset: 0x002641DC
+	private void OnLobbyMemberDataChanged(Lobby _lobby, Friend _friend)
+	{
+		Debug.Log(" ");
+		Debug.Log(string.Format("Steam: Lobby member data changed for: {0} ({1})", _friend.Name, _friend.Id));
+		Debug.Log("I am " + SteamClient.Name);
+		Debug.Log("Current Owner: " + _lobby.Owner.Name);
+		if (PhotonNetwork.IsMasterClient && RunManager.instance.masterSwitched && SteamClient.SteamId == _lobby.Owner.Id)
+		{
+			Debug.Log("I am the new owner and i am locking the lobby.");
+			this.LockLobby();
+		}
+	}
+
+	// Token: 0x06003B5A RID: 15194 RVA: 0x00266086 File Offset: 0x00264286
+	internal void OnGameLobbyJoinRequested(Lobby _lobby, SteamId _steamID)
+	{
+		if (SemiFunc.IsSplashScreen())
+		{
+			this.lobbyIdToAutoJoin = _lobby.Id;
+			return;
+		}
+		this.JoinSteamLobby(_lobby);
+	}
+
+	// Token: 0x06003B5B RID: 15195 RVA: 0x002660AC File Offset: 0x002642AC
+	private void OnLobbyDataChanged(Lobby _lobby)
+	{
+		if (_lobby.MaxMembers != this.cachedMaxMembers)
+		{
+			this.cachedMaxMembers = _lobby.MaxMembers;
+			if (DiscordManager.instance && DiscordManager.instance.activityParty != null)
+			{
+				DiscordManager.instance.activityParty.SetMaxSize(this.cachedMaxMembers);
+				DiscordManager.instance.RefreshDiscordRichPresence();
+			}
+		}
+	}
+
+	// Token: 0x06003B5C RID: 15196 RVA: 0x0026610C File Offset: 0x0026430C
+	internal void JoinSteamLobby(Lobby _lobby)
+	{
+		SteamLobbyManager.<JoinSteamLobby>d__17 <JoinSteamLobby>d__;
+		<JoinSteamLobby>d__.<>t__builder = AsyncVoidMethodBuilder.Create();
+		<JoinSteamLobby>d__.<>4__this = this;
+		<JoinSteamLobby>d__._lobby = _lobby;
+		<JoinSteamLobby>d__.<>1__state = -1;
+		<JoinSteamLobby>d__.<>t__builder.Start<SteamLobbyManager.<JoinSteamLobby>d__17>(ref <JoinSteamLobby>d__);
+	}
+
+	// Token: 0x06003B5D RID: 15197 RVA: 0x0026614C File Offset: 0x0026434C
+	private void OnLobbyEntered(Lobby _lobby)
+	{
+		this.currentLobby.Leave();
+		this.currentLobby = _lobby;
+		Debug.Log("Steam: Lobby entered with ID: " + _lobby.Id.ToString());
+		Debug.Log("Steam: Region: " + _lobby.GetData("Region"));
+		this.SetPlayedWith();
+		this.cachedMaxMembers = _lobby.MaxMembers;
+		this.UpdateSteamFriendGrouping(_lobby);
+		if (DiscordManager.instance)
+		{
+			DiscordManager.instance.activityParty = new ActivityParty();
+			DiscordManager.instance.activityParty.SetId(_lobby.Owner.Id.ToString());
+			DiscordManager.instance.activityParty.SetCurrentSize(_lobby.MemberCount);
+			DiscordManager.instance.activityParty.SetMaxSize(this.cachedMaxMembers);
+			DiscordManager.instance.activityParty.SetPrivacy(ActivityPartyPrivacy.Private);
+		}
+	}
+
+	// Token: 0x06003B5E RID: 15198 RVA: 0x00266244 File Offset: 0x00264444
+	private void OnLobbyCreated(Result _result, Lobby _lobby)
+	{
+		if (_result == Result.OK)
+		{
+			Debug.Log("Steam: Lobby created with ID: " + _lobby.Id.ToString());
+			return;
+		}
+		Debug.LogError("Steam: Failed to create lobby. Error: " + _result.ToString());
+		NetworkManager.instance.LeavePhotonRoom();
+	}
+
+	// Token: 0x06003B5F RID: 15199 RVA: 0x002662A0 File Offset: 0x002644A0
+	public void HostLobby(bool _open)
+	{
+		SteamLobbyManager.<HostLobby>d__20 <HostLobby>d__;
+		<HostLobby>d__.<>t__builder = AsyncVoidMethodBuilder.Create();
+		<HostLobby>d__.<>4__this = this;
+		<HostLobby>d__._open = _open;
+		<HostLobby>d__.<>1__state = -1;
+		<HostLobby>d__.<>t__builder.Start<SteamLobbyManager.<HostLobby>d__20>(ref <HostLobby>d__);
+	}
+
+	// Token: 0x06003B60 RID: 15200 RVA: 0x002662E0 File Offset: 0x002644E0
+	public void LeaveLobby()
+	{
+		if (SteamClient.IsValid && this.currentLobby.IsOwnedBy(SteamClient.SteamId))
+		{
+			Debug.Log("Steam: Leaving lobby... and ruining it for others.");
+			this.currentLobby.SetData("BuildName", "");
+			this.currentLobby.SetData("BuildBranch", "");
+		}
+		else
+		{
+			Debug.Log("Steam: Leaving lobby...");
+		}
+		PlatformManager.instance.CancelAuthTicket();
+		if (SteamClient.IsValid)
+		{
+			this.currentLobby.Leave();
+		}
+		this.currentLobby = this.noLobby;
+		this.UpdateSteamFriendGrouping(this.noLobby);
+		if (DiscordManager.instance)
+		{
+			DiscordManager.instance.activityParty = null;
+		}
+	}
+
+	// Token: 0x06003B61 RID: 15201 RVA: 0x00266394 File Offset: 0x00264594
+	public void UnlockLobby(bool _open)
+	{
+		Debug.Log("Steam: Unlocking lobby...");
+		if (_open)
+		{
+			this.currentLobby.SetPublic();
+			this.privateLobby = false;
+		}
+		else
+		{
+			this.currentLobby.SetPrivate();
+			this.currentLobby.SetFriendsOnly();
+			this.privateLobby = true;
+		}
+		this.currentLobby.SetJoinable(true);
+	}
+
+	// Token: 0x06003B62 RID: 15202 RVA: 0x002663EF File Offset: 0x002645EF
+	public void LockLobby()
+	{
+		Debug.Log("Steam: Locking lobby...");
+		this.currentLobby.SetPrivate();
+		this.currentLobby.SetFriendsOnly();
+		this.currentLobby.SetJoinable(false);
+		this.privateLobby = true;
+	}
+
+	// Token: 0x06003B63 RID: 15203 RVA: 0x00266427 File Offset: 0x00264627
+	public void JoinLobby(SteamId _lobbyID)
+	{
+		Debug.Log("Steam: Joining lobby...");
+		SteamMatchmaking.JoinLobbyAsync(_lobbyID);
+	}
+
+	// Token: 0x06003B64 RID: 15204 RVA: 0x0026643C File Offset: 0x0026463C
+	public void SetLobbyData(string _roomName)
+	{
+		Debug.Log("Steam: Setting lobby data...");
+		this.currentLobby.SetData("Region", PhotonNetwork.CloudRegion);
+		this.currentLobby.SetData("BuildName", DataDirector.instance.PhotonVersionGet());
+		this.currentLobby.SetData("BuildBranch", SteamApps.CurrentBetaName ?? "");
+		this.currentLobby.SetData("RoomName", _roomName);
+		if (this.privateLobby && !string.IsNullOrEmpty(DataDirector.instance.networkPassword))
+		{
+			this.currentLobby.SetData("HasPassword", "1");
+			return;
+		}
+		this.currentLobby.SetData("HasPassword", "0");
+	}
+
+	// Token: 0x06003B65 RID: 15205 RVA: 0x002664FB File Offset: 0x002646FB
+	public void OpenSteamOverlayToJoin()
+	{
+		base.StartCoroutine(this.OpenOverlayOnRelease(delegate
+		{
+			SteamFriends.OpenOverlay("friends");
+		}));
+	}
+
+	// Token: 0x06003B66 RID: 15206 RVA: 0x00266529 File Offset: 0x00264729
+	public void OpenSteamOverlayToInvite()
+	{
+		base.StartCoroutine(this.OpenOverlayOnRelease(delegate
+		{
+			if (!SteamUtils.IsOverlayEnabled)
+			{
+				SteamFriends.OpenOverlay("friends");
+				return;
+			}
+			SteamFriends.OpenGameInviteOverlay(this.currentLobby.Id.Value);
+		}));
+	}
+
+	// Token: 0x06003B67 RID: 15207 RVA: 0x00266544 File Offset: 0x00264744
+	public void OpenSteamUserOverlay(SteamId _steamID)
+	{
+		base.StartCoroutine(this.OpenOverlayOnRelease(delegate
+		{
+			SteamFriends.OpenUserOverlay(_steamID, "steamid");
+		}));
+	}
+
+	// Token: 0x06003B68 RID: 15208 RVA: 0x00266577 File Offset: 0x00264777
+	private IEnumerator OpenOverlayOnRelease(Action _open)
+	{
+		while (SemiFunc.InputHold(InputKey.UIClick))
+		{
+			yield return null;
+		}
+		_open();
+		yield break;
+	}
+
+	// Token: 0x06003B69 RID: 15209 RVA: 0x00266586 File Offset: 0x00264786
+	private void OnGameOverlayActivated(bool obj)
+	{
+		if (obj)
+		{
+			InputManager.instance.ResetInput();
+		}
+	}
+
+	// Token: 0x06003B6A RID: 15210 RVA: 0x00266598 File Offset: 0x00264798
+	public void SetPlayedWith()
+	{
+		foreach (Friend friend in this.currentLobby.Members)
+		{
+			SteamFriends.SetPlayedWith(friend.Id);
+		}
+	}
+
+	// Token: 0x06003B6B RID: 15211 RVA: 0x002665EC File Offset: 0x002647EC
+	public void UpdateSteamFriendGrouping(Lobby _lobby)
+	{
+		if (!SteamClient.IsValid)
+		{
+			return;
+		}
+		if (DataDirector.instance.SettingValueFetch(DataDirector.Setting.RichPresence) == 2 && _lobby.Id != this.noLobby.Id)
+		{
+			SteamFriends.SetRichPresence("steam_player_group", _lobby.Id.ToString());
+			SteamFriends.SetRichPresence("steam_player_group_size", _lobby.MemberCount.ToString());
+			return;
+		}
+		SteamFriends.SetRichPresence("steam_player_group", null);
+		SteamFriends.SetRichPresence("steam_player_group_size", null);
+	}
+
+	// Token: 0x06003B6C RID: 15212 RVA: 0x00266681 File Offset: 0x00264881
+	public void StartAutoJoiningLobby()
+	{
+		Debug.Log("Auto-Connecting to lobby: " + this.lobbyIdToAutoJoin.ToString());
+		this.JoinSteamLobby(new Lobby(this.lobbyIdToAutoJoin));
+		this.lobbyIdToAutoJoin = 0UL;
+	}
+
+	// Token: 0x04005FD5 RID: 24533
+	public static SteamLobbyManager instance;
+
+	// Token: 0x04005FD6 RID: 24534
+	internal Lobby currentLobby;
+
+	// Token: 0x04005FD7 RID: 24535
+	internal Lobby noLobby;
+
+	// Token: 0x04005FD8 RID: 24536
+	internal bool joinLobby;
+
+	// Token: 0x04005FD9 RID: 24537
+	private bool privateLobby;
+
+	// Token: 0x04005FDA RID: 24538
+	private int cachedMaxMembers;
+
+	// Token: 0x04005FDB RID: 24539
+	internal ulong lobbyIdToAutoJoin;
+}
